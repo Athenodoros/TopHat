@@ -249,7 +249,7 @@ describe.skipIf(!TOKEN)("A real Dropbox account", () => {
         const { data } = await bootTopHat();
         const outcome = await link();
 
-        expect(outcome).toEqual({ type: "linked", kept: "dropbox" });
+        expect(outcome).toEqual({ type: "linked", kept: "dropbox", isInStep: true });
         expect(data().user.entities[0]!.tutorial).toBe(false);
         expect(data().user.entities[0]!.dropbox).toBeUndefined(); // The backup holds an old link, which goes
         await vi.waitFor(async () => expect(await readValue()).not.toBeNull(), WAIT);

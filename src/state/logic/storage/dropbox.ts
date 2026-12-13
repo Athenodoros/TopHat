@@ -15,6 +15,7 @@ import {
     getProblemWithValue,
     getRemoteChangeProblem,
     getSyncs,
+    isFromNewerVersion,
     loadRemoteValue,
     removeRemoteSync,
     restoreRemoteSync,
@@ -33,9 +34,12 @@ export const findDropboxSync = (syncs: readonly Sync<DefaultTarget>[]) =>
     syncs.find((sync): sync is Sync<DropboxTarget> => sync.target instanceof DropboxTarget);
 
 export type DropboxLinkOutcome =
-    | { type: "linked"; kept: "browser" | "dropbox" }
+    /** `isInStep` is false where the account is linked, but the data has yet to reach it */
+    | { type: "linked"; kept: "browser" | "dropbox"; isInStep: boolean }
     | { type: "sign-in-cancelled" }
     | { type: "declined-to-choose" }
+    /** The account holds data from a newer version of TopHat, so this one has to be updated first */
+    | { type: "outdated" }
     | { type: "failed"; message: string };
 
 /** Kept here since the settings page goes away while the user chooses between copies */
@@ -51,10 +55,12 @@ const subscribeToLinking = (listener: () => void) => {
 };
 export const useIsLinkingDropbox = () => useSyncExternalStore(subscribeToLinking, () => isLinking);
 
-export const linkDropboxAccount = (): Promise<DropboxLinkOutcome> => {
+export const whileLinking = <T>(link: () => Promise<T>): Promise<T> => {
     setIsLinking(true);
-    return signInAndConnect().finally(() => setIsLinking(false));
+    return link().finally(() => setIsLinking(false));
 };
+
+export const linkDropboxAccount = (): Promise<DropboxLinkOutcome> => whileLinking(signInAndConnect);
 
 const signInAndConnect = async (): Promise<DropboxLinkOutcome> => {
     const problem = getLinkProblem();
@@ -106,7 +112,7 @@ interface AccountCopy {
     savedAt: Date;
 }
 
-type AccountContents = AccountCopy | { type: "empty" } | { type: "failed"; message: string };
+type AccountContents = AccountCopy | { type: "empty" } | { type: "outdated" } | { type: "failed"; message: string };
 
 const readAccount = async (target: DropboxTarget): Promise<AccountContents> => {
     const current = await readValueFromTarget<ListDataState, DropboxTarget>(
@@ -115,6 +121,7 @@ const readAccount = async (target: DropboxTarget): Promise<AccountContents> => {
         getProblemWithValue
     );
     if (current.type === "error") {
+        if (isFromNewerVersion(current.decoded)) return { type: "outdated" };
         const lead = current.error === "CORRUPT_VALUE" ? UNUSABLE_FILE : UNREADABLE_ACCOUNT;
         return { type: "failed", message: describeError(lead, current) };
     }
@@ -163,7 +170,7 @@ const askWhichCopyToKeep = async (target: DropboxTarget, copy: AccountCopy) => {
 
 export const connectAccount = async (target: DropboxTarget, reason: LinkReason): Promise<DropboxLinkOutcome> => {
     const account = await readAccount(target);
-    if (account.type === "failed") return account;
+    if (account.type === "failed" || account.type === "outdated") return account;
 
     const problemSinceReading = getLinkProblem();
     if (problemSinceReading) return { type: "failed", message: problemSinceReading };
@@ -182,7 +189,11 @@ export const connectAccount = async (target: DropboxTarget, reason: LinkReason):
         if (settled.type === "keep-dropbox") loadRemoteValue(settled.value);
         TopHatDispatch(DataSlice.actions.clearLegacyDropboxLink({ expired: false }));
     });
-    return { type: "linked", kept: settled.type === "keep-dropbox" ? "dropbox" : "browser" };
+    return {
+        type: "linked",
+        kept: settled.type === "keep-dropbox" ? "dropbox" : "browser",
+        isInStep: findDropboxSync(getSyncs())?.status.type === "IN_STEP",
+    };
 };
 
 /**

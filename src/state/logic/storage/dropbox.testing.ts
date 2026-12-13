@@ -66,6 +66,7 @@ export class FakeDropbox {
         this.codeRefused = false;
         this.missingScope.clear();
         this.held = null;
+        this.lastWrite = 0; // A test that moved time on would otherwise leave this ahead of the next one's clock
         setOnline(true);
     }
 

@@ -15,35 +15,55 @@ import {
     DropboxLinkOutcome,
     findDropboxSync,
     UNREADABLE_ACCOUNT,
+    whileLinking,
 } from "../dropbox";
 import { getRemoteChangeProblem, getSyncs } from "../index";
 
+/**
+ * Says in this browser, rather than in the synced data, that the user was asked which copy to keep and chose not
+ * to link the account. They aren't asked on every boot after that: the storage settings can still move the link.
+ */
+const DECLINED_KEY = "tophat-legacy-dropbox-link-declined";
+
 /** Nothing is thrown, since the app is on screen by then. A failure that may pass is tried again on the next boot. */
-export const moveLegacyDropboxLink = async () => {
+export const moveLegacyDropboxLinkOnBoot = async () => {
     try {
-        const outcome = await tryToMoveLink();
-        if (outcome?.type === "failed") console.error(MOVE_FAILED, outcome);
+        if (getLink() === undefined) return localStorage.removeItem(DECLINED_KEY);
+        if (localStorage.getItem(DECLINED_KEY) !== null) return;
+
+        const outcome = await moveLegacyDropboxLink();
+        if (outcome.type === "failed" || outcome.type === "outdated") console.error(MOVE_FAILED, outcome);
     } catch (error) {
         console.error(MOVE_FAILED, error);
     }
 };
 
-const tryToMoveLink = async (): Promise<DropboxLinkOutcome | null> => {
-    const link = TopHatStore.getState().data.user.entities[StubUserID]?.dropbox;
-    if (link === undefined || getRemoteChangeProblem()) return null;
+export const moveLegacyDropboxLink = (): Promise<DropboxLinkOutcome | { type: "no-longer-needed" }> =>
+    whileLinking(async () => {
+        const problem = getRemoteChangeProblem();
+        if (problem) return { type: "failed", message: problem };
 
-    const isUnfinishedRedirect = link === "loading";
-    if (isUnfinishedRedirect || findDropboxSync(getSyncs())) {
-        clearLink({ expired: false });
-        return null;
-    }
+        const link = getLink();
+        if (link === undefined) return { type: "no-longer-needed" };
 
-    const target = await DropboxTarget.fromRefreshToken(DROPBOX_APP_KEY, link.refreshToken, DROPBOX_PATH);
-    if (target.type === "value") return connectAccount(target.value, "moving-old-link");
+        const isUnfinishedRedirect = link === "loading";
+        if (isUnfinishedRedirect || findDropboxSync(getSyncs())) {
+            clearLink({ expired: false });
+            return { type: "no-longer-needed" };
+        }
 
-    if (target.error === "INVALID_AUTH") clearLink({ expired: true });
-    return { type: "failed", message: describeError(UNREADABLE_ACCOUNT, target) };
-};
+        const target = await DropboxTarget.fromRefreshToken(DROPBOX_APP_KEY, link.refreshToken, DROPBOX_PATH);
+        if (target.type === "value") {
+            const outcome = await connectAccount(target.value, "moving-old-link");
+            if (outcome.type === "declined-to-choose") localStorage.setItem(DECLINED_KEY, "true");
+            return outcome;
+        }
+
+        if (target.error === "INVALID_AUTH") clearLink({ expired: true });
+        return { type: "failed", message: describeError(UNREADABLE_ACCOUNT, target) };
+    });
+
+const getLink = () => TopHatStore.getState().data.user.entities[StubUserID]?.dropbox;
 
 const clearLink = (payload: { expired: boolean }) => TopHatDispatch(DataSlice.actions.clearLegacyDropboxLink(payload));
 

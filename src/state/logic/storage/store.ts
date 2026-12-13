@@ -16,11 +16,12 @@ import {
     IndexedDBTarget,
     NewSync,
     PersonalStorageManager,
+    readValueFromTarget,
     Sync,
     TimestampedValue,
 } from "personal-storage-wrapper";
 import type { ListDataState } from "../../data";
-import { Disagreement, getChoices, LocalCopy, resolveCopies, TargetCopy, TargetHistory } from "./conflicts";
+import { Disagreement, getChoices, isSameData, resolveCopies, TargetCopy, TargetHistory } from "./conflicts";
 import { REMOTE_NAMES, StorageCopySource } from "./types";
 
 /** The manager's id, which names its broadcast channel and its list of targets, and the key of the row the data is saved under */
@@ -53,6 +54,8 @@ export interface StoreCopy {
     value: ListDataState;
     /** Whether this is the value the app holds, which choosing it keeps as the app holds it then */
     isLive: boolean;
+    /** What its target holds now, since something else may have written there - or `value`, if that can't be read */
+    readAgain: () => Promise<ListDataState>;
 }
 
 export interface StoreCallbacks {
@@ -74,8 +77,9 @@ export interface StoreCallbacks {
     /**
      * The targets disagree, and nothing says which copy supersedes the others. Resolves to the value of
      * the copy the user keeps, and until then the library writes nothing. It may never resolve.
+     * `stillDisagree` says whether there is still a choice to make: the user may have made it in another tab.
      */
-    chooseCopy: (copies: StoreCopy[]) => Promise<ListDataState>;
+    chooseCopy: (copies: StoreCopy[], stillDisagree: () => Promise<boolean>) => Promise<ListDataState>;
 }
 
 /** Where the value the store opened with came from */
@@ -179,7 +183,7 @@ export const openStore = async (callbacks: StoreCallbacks): Promise<Store> => {
                 const local = syncs.find(({ sync }) => isLocalSync(sync));
                 return resolveConflict(
                     original,
-                    local ? { type: "known", copy: toCopy(local.sync, local.value) } : { type: "unknown" },
+                    local ?? null,
                     syncs.filter(({ sync }) => !isLocalSync(sync)),
                     "timestamps"
                 );
@@ -190,11 +194,8 @@ export const openStore = async (callbacks: StoreCallbacks): Promise<Store> => {
                     value,
                     // A browser copy that has itself changed underneath the manager can't be described here
                     local?.lastProcessedWriteTime && !conflicts.some(({ sync }) => isLocalSync(sync))
-                        ? {
-                              type: "known",
-                              copy: toCopy(local, { timestamp: new Date(local.lastProcessedWriteTime), value }),
-                          }
-                        : { type: "unknown" },
+                        ? { sync: local, value: { timestamp: new Date(local.lastProcessedWriteTime), value } }
+                        : null,
                     conflicts,
                     "choose"
                 );
@@ -211,18 +212,25 @@ export const openStore = async (callbacks: StoreCallbacks): Promise<Store> => {
     /** Settles a disagreement by the rules, or by asking the user where they can't */
     async function resolveConflict(
         original: ListDataState,
-        local: LocalCopy,
-        remotes: { sync: Sync<DefaultTarget>; value: TimestampedValue<ListDataState> }[],
+        local: HeldValue | null,
+        remotes: HeldValue[],
         withoutHistory: Disagreement["withoutHistory"]
-    ) {
-        const remoteCopies = remotes.map(({ sync, value }) => ({
-            ...toCopy(sync, value),
-            source: { type: "remote", target: sync.target.type } as const,
+    ): Promise<ListDataState> {
+        const readAgain = (held: HeldValue) => () => readHeldValueAgain(held, callbacks.validate);
+        const remoteCopies = remotes.map((held) => ({
+            ...toCopy(held),
+            source: { type: "remote", target: held.sync.target.type } as const,
+            readAgain: readAgain(held),
         }));
+        const localCopy = local && {
+            ...toCopy(local),
+            source: { type: "browser" } as const,
+            readAgain: readAgain(local),
+        };
         const live = callbacks.getLiveValue();
 
         const resolution = resolveCopies({
-            local,
+            local: localCopy ? { type: "known", copy: localCopy } : { type: "unknown" },
             remotes: remoteCopies,
             original,
             live,
@@ -231,11 +239,11 @@ export const openStore = async (callbacks: StoreCallbacks): Promise<Store> => {
         });
         if (resolution.type === "keep") return resolution.value;
 
-        const copies =
-            local.type === "known"
-                ? [{ ...local.copy, source: { type: "browser" } as const }, ...remoteCopies]
-                : remoteCopies;
-        return callbacks.chooseCopy(getChoices(copies, original, live));
+        const copies = localCopy ? [localCopy, ...remoteCopies] : remoteCopies;
+        return callbacks.chooseCopy(getChoices(copies, original, live), async () => {
+            const held = await Promise.all(copies.map((copy) => copy.readAgain()));
+            return held.some((value) => !isSameData(value, manager.getValue()));
+        });
     }
 
     return {
@@ -275,19 +283,44 @@ const getDefaultSyncs = async (): Promise<NewSync<DefaultTarget>[]> => [
 export const isLocalSync = (sync: Sync<DefaultTarget>) =>
     sync.target instanceof IndexedDBTarget && sync.target.serialise().id === STORE_ID;
 
+/** A value read from a target, as it was when the target was found to disagree with another */
+interface HeldValue {
+    sync: Sync<DefaultTarget>;
+    value: TimestampedValue<ListDataState>;
+}
+
+/**
+ * Read from the target itself, as the library is waiting for the user's choice. What is written afterwards is
+ * still checked against what the library last saw, so this can't make it write over anything.
+ */
+const readHeldValueAgain = async (
+    { sync, value: { timestamp, value } }: HeldValue,
+    validate: StoreCallbacks["validate"]
+): Promise<ListDataState> => {
+    const latest = await sync.target.timestamp();
+    if (latest.type === "error" || latest.value?.valueOf() === timestamp.valueOf()) return value;
+
+    const read = await readValueFromTarget<ListDataState, DefaultTarget>(sync.target, sync.compressed, validate);
+    return read.type === "value" && read.value !== null ? read.value.value : value;
+};
+
+/** Whether a target lacks something saved here, because a write to it failed or was refused */
+export const hasMissedWrite = ({ status }: Sync<DefaultTarget>) =>
+    status.type === "BEHIND" || status.type === "UNREADABLE";
+
 /**
  * A target's copy, with what the library knows of the target's history. Its last processed write time
  * is that target's own timestamp for the last value it wrote there or read from there, so comparing the
  * two says whether anything else has written to it since.
  */
-const toCopy = (sync: Sync<DefaultTarget>, { timestamp, value }: TimestampedValue<ListDataState>): TargetCopy => {
+const toCopy = ({ sync, value: { timestamp, value } }: HeldValue): TargetCopy => {
     const history: TargetHistory =
         sync.lastProcessedWriteTime === undefined
             ? { type: "none" }
             : {
                   type: "known",
                   movedOn: timestamp.valueOf() !== new Date(sync.lastProcessedWriteTime).valueOf(),
-                  missedWrite: sync.status.type === "BEHIND" || sync.status.type === "UNREADABLE",
+                  missedWrite: hasMissedWrite(sync),
               };
     return { timestamp, value, history };
 };

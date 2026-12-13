@@ -14,6 +14,7 @@ import { importJSONData } from "../../state/logic/import";
 import { restartDemo, wipeAllData } from "../../state/logic/startup";
 import { useSyncs } from "../../state/logic/storage";
 import { findDropboxSync } from "../../state/logic/storage/dropbox";
+import { hasMissedWrite } from "../../state/logic/storage/store";
 import { Greys, WHITE } from "../../styles/colours";
 import { EditValueContainer } from "../shared";
 import { SettingsDialogContents, SettingsDialogDivider, SettingsDialogPage } from "./shared";
@@ -76,7 +77,8 @@ const createCSVDownload = () => {
 };
 
 export const DialogImportContents: React.FC = () => {
-    const isSynced = findDropboxSync(useSyncs()) !== undefined;
+    const dropbox = findDropboxSync(useSyncs());
+    const unlinksDropbox = dropbox ? (hasMissedWrite(dropbox) ? UNLINKS_DROPBOX_BEHIND : UNLINKS_DROPBOX) : "";
     const [text, setText] = useState("");
     const [running, setRunning] = useState<"demo" | "wipe" | null>(null);
     const ButtonProps = {
@@ -121,7 +123,7 @@ export const DialogImportContents: React.FC = () => {
                 >
                     <Typography variant="body2" sx={ItalicsSx}>
                         <strong>Import</strong> - Upload a JSON export of a TopHat state to recreate it.
-                        {isSynced ? " It replaces the data in Dropbox too, and on every device synced to it." : ""}
+                        {dropbox ? " It replaces the data in Dropbox too, and on every device synced to it." : ""}
                     </Typography>
                 </EditValueContainer>
                 <EditValueContainer
@@ -137,7 +139,7 @@ export const DialogImportContents: React.FC = () => {
                 >
                     <Typography variant="body2" sx={ItalicsSx}>
                         <strong>Restart Demo</strong> - Wipe all data stored in TopHat and restart with example data.
-                        {isSynced ? UNLINKS_DROPBOX : ""}
+                        {unlinksDropbox}
                     </Typography>
                 </EditValueContainer>
                 <EditValueContainer
@@ -153,7 +155,7 @@ export const DialogImportContents: React.FC = () => {
                 >
                     <Typography variant="body2" sx={ItalicsSx}>
                         <strong>Wipe Data</strong> - Wipe all data stored in TopHat and restart with an empty state.
-                        {isSynced ? UNLINKS_DROPBOX : ""}
+                        {unlinksDropbox}
                     </Typography>
                 </EditValueContainer>
             </SettingsDialogContents>
@@ -162,6 +164,9 @@ export const DialogImportContents: React.FC = () => {
 };
 
 const UNLINKS_DROPBOX = " Dropbox is unlinked first, so the data there, and on other devices, is kept.";
+const UNLINKS_DROPBOX_BEHIND = (
+    <strong> Dropbox is unlinked first, but the latest changes made here haven't reached it, and will be lost.</strong>
+);
 
 const RunningIcon: React.FC = () => (
     <Box sx={{ transform: "scale(0.3)", transformOrigin: "center" }}>

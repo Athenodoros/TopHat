@@ -38,7 +38,7 @@ export const DropboxUnreadableNotificationDefinition: DeviceNotificationDefiniti
     },
 };
 
-/** Moved over on boot, which hasn't happened yet: offline, say */
+/** Moved over on boot, which hasn't happened yet: offline, say, or the user chose not to */
 export const DropboxLegacyLinkNotificationDefinition: DeviceNotificationDefinition = {
     id: DROPBOX_LEGACY_LINK_DEVICE_NOTIFICATION_ID,
     isShown: ({ syncs, user }) => typeof user.dropbox === "object" && findDropboxSync(syncs) === undefined,
@@ -49,8 +49,8 @@ export const DropboxLegacyLinkNotificationDefinition: DeviceNotificationDefiniti
         buttons: [{ text: "Storage Settings", onClick: goToStorageSettings }],
         children: (
             <NotificationContents>
-                An earlier version of TopHat linked a Dropbox account, which nothing is backed up to until TopHat has
-                moved the link over. It tries each time TopHat starts.
+                An earlier version of TopHat linked a Dropbox account, which nothing is backed up to until the link is
+                moved over. You can do that in the storage settings.
             </NotificationContents>
         ),
     },

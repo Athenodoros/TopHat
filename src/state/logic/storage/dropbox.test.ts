@@ -18,6 +18,7 @@ import {
     closeOpenManagers,
     getShownNotifications,
     loadTopHat,
+    moveClockForward,
     runChangeThrough,
     startBootingTopHat,
 } from "./boot.testing";
@@ -116,7 +117,7 @@ describe("Linking an account", () => {
         const tab = await bootAndLink(withReference("BROWSER"));
         const { outcome, dispatch, actions } = tab;
 
-        expect(outcome).toEqual({ type: "linked", kept: "browser" });
+        expect(outcome).toEqual({ type: "linked", kept: "browser", isInStep: true });
         expect(getReference(dropbox.readValue())).toBe("BROWSER");
         expect(readSavedTargetTypes()).toEqual(["indexeddb", "dropbox"]);
         expect(getDropboxSync(tab)).toMatchObject({
@@ -135,7 +136,7 @@ describe("Linking an account", () => {
 
         const { outcome, data } = await bootAndLink(null);
 
-        expect(outcome).toEqual({ type: "linked", kept: "dropbox" });
+        expect(outcome).toEqual({ type: "linked", kept: "dropbox", isInStep: true });
         expect(data().transaction.entities[1]!.reference).toBe("DROPBOX");
         expect(data().user.entities[0]!.tutorial).toBe(false);
         await vi.waitFor(async () => expect(getReference(await readFromStore())).toBe("DROPBOX"));
@@ -147,7 +148,7 @@ describe("Linking an account", () => {
 
         const { outcome } = await bootAndLink(withReference("BROWSER"));
 
-        expect(outcome).toEqual({ type: "linked", kept: "browser" });
+        expect(outcome).toEqual({ type: "linked", kept: "browser", isInStep: true });
         await vi.waitFor(() => expect(getReference(dropbox.readValue())).toBe("BROWSER"));
     });
 
@@ -179,7 +180,7 @@ describe("Linking an account", () => {
                 await choice.keep(type);
 
                 const [kept, reference] = type === "browser" ? ["browser", "BROWSER"] : ["dropbox", "DROPBOX"];
-                expect(await settle(linked)).toEqual({ type: "linked", kept });
+                expect(await settle(linked)).toEqual({ type: "linked", kept, isInStep: true });
                 expect(tab.storage()).toEqual({ type: "loaded" });
                 expect(tab.data().transaction.entities[1]!.reference).toBe(reference);
                 await vi.waitFor(async () => expect(getReference(await readFromStore())).toBe(reference));
@@ -264,7 +265,7 @@ describe("Linking an account", () => {
         const linked = linkDropboxAccount();
         await (await waitForChoice(tab)).keep("browser");
 
-        expect(await settle(linked)).toEqual({ type: "linked", kept: "browser" });
+        expect(await settle(linked)).toEqual({ type: "linked", kept: "browser", isInStep: true });
         expect(getReference(dropbox.readValue())).toBe("MISSED");
     });
 
@@ -274,7 +275,7 @@ describe("Linking an account", () => {
 
         const { outcome, data } = await bootAndLink(null);
 
-        expect(outcome).toEqual({ type: "linked", kept: "dropbox" });
+        expect(outcome).toEqual({ type: "linked", kept: "dropbox", isInStep: true });
         expect(data().transaction.entities[1]!.reference).toBe("LEGACY");
         await vi.waitFor(() => expect(getReference(dropbox.readValue())).toBe("LEGACY"));
         expect(dropbox.files.get(LEGACY_DROPBOX_FILE)).toEqual(backup);
@@ -286,7 +287,7 @@ describe("Linking an account", () => {
 
         const { outcome, data } = await bootAndLink(null);
 
-        expect(outcome).toEqual({ type: "linked", kept: "dropbox" });
+        expect(outcome).toEqual({ type: "linked", kept: "dropbox", isInStep: true });
         expect(data().transaction.entities[1]!.reference).toBe("CURRENT");
     });
 
@@ -310,11 +311,6 @@ describe("Linking an account", () => {
             () => dropbox.missingScope.add("files/get_metadata"),
             /Dropbox refused the account.*missing_scope/,
         ],
-        [
-            "data from a newer version of TopHat",
-            () => dropbox.putValue(getSavedData({ generation: 99 })),
-            /can't be used.*newer version/,
-        ],
     ])("links nothing, and says what Dropbox said, given %s", async (_, setUp, message) => {
         setUp();
 
@@ -324,12 +320,29 @@ describe("Linking an account", () => {
         expect(readSavedTargetTypes()).toEqual(["indexeddb"]);
     });
 
+    test("links nothing, and says TopHat has to be updated, given data from a newer version", async () => {
+        dropbox.putValue(getSavedData({ generation: 99 }));
+
+        const { outcome } = await bootAndLink();
+
+        expect(outcome).toEqual({ type: "outdated" });
+        expect(readSavedTargetTypes()).toEqual(["indexeddb"]);
+    });
+
+    test("says the data hasn't reached the account, when Dropbox refuses the first upload", async () => {
+        dropbox.missingScope.add("files/upload");
+
+        const { outcome } = await bootAndLink();
+
+        expect(outcome).toEqual({ type: "linked", kept: "browser", isInStep: false });
+    });
+
     test("removes a link an earlier version made, which a linked account makes redundant", async () => {
         const { outcome, data } = await bootAndLink(
             getSavedData({ dropbox: { refreshToken: "elsewhere", name: "A User", email: "user@example.com" } })
         );
 
-        expect(outcome).toEqual({ type: "linked", kept: "browser" });
+        expect(outcome).toEqual({ type: "linked", kept: "browser", isInStep: true });
         expect(data().user.entities[0]!.dropbox).toBeUndefined();
         await vi.waitFor(() => expect(dropbox.readValue()?.user[0]).not.toHaveProperty("dropbox"));
     });
@@ -441,6 +454,92 @@ describe("Changes made on another device", () => {
         await chooseStorageCopy(copies.find(({ source }) => source.type === "browser")!.id);
         expect(data().transaction.entities[1]!.reference).toBe("HERE");
         await vi.waitFor(() => expect(getReference(dropbox.readValue())).toBe("HERE"));
+    });
+});
+
+describe("A question about which copy to keep, left open", () => {
+    const edit = (tab: Tab, reference: string) =>
+        tab.dispatch(tab.actions.updateTransactions([{ id: 1, changes: { reference } }]));
+    const getShownReference = (tab: Tab) => tab.data().transaction.entities[1]!.reference;
+
+    /** Two tabs that both ask, about a change made here and one made on another device */
+    const askInTwoTabs = async () => {
+        const first = await bootAndLink(withReference("BROWSER"));
+        moveClockForward();
+        const second = await bootTopHat();
+        const secondStorage = await import("./index");
+        await runChangeThrough();
+
+        dropbox.putValue(withReference("OTHER"));
+        moveClockForward();
+        edit(first, "HERE");
+        await vi.waitFor(() => expect(first.storage().type).toBe("conflict"));
+        await vi.advanceTimersByTimeAsync(60 * 1000);
+        await vi.waitFor(() => expect(second.storage().type).toBe("conflict"));
+        return { first, second, secondStorage };
+    };
+    const keepIn = (tab: Tab, storage: typeof import("./index"), type: "browser" | "remote") => {
+        const { copies } = tab.storage() as StorageState & { type: "conflict" };
+        return storage.chooseStorageCopy(copies.find(({ source }) => source.type === type)!.id);
+    };
+
+    test.each(["browser", "remote"] as const)(
+        "closes once the user has kept the %s copy in another tab",
+        async (type) => {
+            const { first, second, secondStorage } = await askInTwoTabs();
+            await keepIn(second, secondStorage, type);
+            const kept = type === "browser" ? "HERE" : "OTHER";
+            await vi.waitFor(() => expect(getReference(dropbox.readValue())).toBe(kept));
+
+            await vi.advanceTimersByTimeAsync(10 * 1000);
+            await vi.waitFor(() => expect(first.storage()).toEqual({ type: "loaded" }));
+            expect(getShownReference(first)).toBe(kept);
+
+            // And both tabs carry on saving
+            moveClockForward();
+            edit(first, "LATER");
+            await vi.waitFor(() => expect(getReference(dropbox.readValue())).toBe("LATER"));
+            await vi.waitFor(() => expect(getShownReference(second)).toBe("LATER"));
+            await vi.advanceTimersByTimeAsync(60 * 1000);
+            await runChangeThrough();
+            expect([first.storage(), second.storage()]).toEqual([{ type: "loaded" }, { type: "loaded" }]);
+            expect(getShownReference(first)).toBe("LATER");
+        }
+    );
+
+    test("stays open while the copies still disagree", async () => {
+        const { first, second } = await askInTwoTabs();
+        await vi.advanceTimersByTimeAsync(30 * 1000);
+        await runChangeThrough();
+        expect([first.storage().type, second.storage().type]).toEqual(["conflict", "conflict"]);
+    });
+
+    test("takes what Dropbox holds when it is answered, not what it held when it was asked", async () => {
+        const tab = await bootAndLink(withReference("BROWSER"));
+        dropbox.putValue(withReference("OTHER"));
+        edit(tab, "HERE");
+        const choice = await waitForChoice(tab);
+
+        dropbox.putValue(withReference("NEWER"));
+        await settle(choice.keep("remote"));
+
+        await vi.waitFor(() => expect(getShownReference(tab)).toBe("NEWER"));
+        await vi.waitFor(async () => expect(getReference(await readFromStore())).toBe("NEWER"));
+        await vi.waitFor(() => expect(getDropboxSync(tab)?.status).toEqual({ type: "IN_STEP" }));
+        expect(getReference(dropbox.readValue())).toBe("NEWER");
+    });
+
+    test("takes the copy it offered when Dropbox can no longer be reached", async () => {
+        const tab = await bootAndLink(withReference("BROWSER"));
+        dropbox.putValue(withReference("OTHER"));
+        edit(tab, "HERE");
+        const choice = await waitForChoice(tab);
+
+        setOnline(false);
+        await settle(choice.keep("remote"));
+
+        await vi.waitFor(() => expect(getShownReference(tab)).toBe("OTHER"));
+        expect(tab.storage()).toEqual({ type: "loaded" });
     });
 });
 
@@ -665,7 +764,7 @@ describe("The link an earlier version made", () => {
         dropbox.refreshTokens.add(REFRESH_TOKEN);
         const linked = (await getDropbox()).linkDropboxAccount();
         await (await waitForChoice(tab)).keep("browser");
-        expect(await settle(linked)).toEqual({ type: "linked", kept: "browser" });
+        expect(await settle(linked)).toEqual({ type: "linked", kept: "browser", isInStep: true });
         expect(getReference(dropbox.readValue())).toBe("BROWSER");
         expect(tab.data().notification.entities[DROPBOX_LINK_EXPIRED_NOTIFICATION_ID]).toBeUndefined();
         await vi.waitFor(() => expect(dropbox.readValue()?.notification).toEqual([]));
@@ -758,6 +857,23 @@ describe("The link an earlier version made", () => {
             expect(await getShownNotifications()).toHaveProperty(DROPBOX_LEGACY_LINK_DEVICE_NOTIFICATION_ID);
             expect(getReference(dropbox.readValue())).toBe("DROPBOX");
         });
+
+        test("doesn't ask on later boots once the user has decided not to, until they ask to link it", async () => {
+            const declined = await bootToChoice();
+            declined.choice.decline();
+            await settle(declined.booted);
+            closeOpenManagers();
+
+            const tab = await bootTopHat();
+            expect(tab.storage()).toEqual({ type: "loaded" });
+            expect(tab.data().user.entities[0]!.dropbox).toEqual(LegacyLink);
+
+            const { moveLegacyDropboxLink } = await import("./legacy/dropbox-link");
+            const moved = moveLegacyDropboxLink();
+            await (await waitForChoice(tab)).keep("remote");
+            expect(await settle(moved)).toEqual({ type: "linked", kept: "dropbox", isInStep: true });
+            expect(tab.data().user.entities[0]!.dropbox).toBeUndefined();
+        });
     });
 });
 
@@ -783,6 +899,7 @@ describe("Warnings", () => {
             expect(await settle((await getDropbox()).linkDropboxAccount())).toEqual({
                 type: "linked",
                 kept: "browser",
+                isInStep: true,
             });
             await vi.waitFor(async () => expect(await warnings()).toEqual([IDB_REMOTE_ONLY_DEVICE_NOTIFICATION_ID]));
 

@@ -11,7 +11,7 @@ import * as Statement from "./statement";
 import * as Parsing from "./statement/parsing";
 import { applyUpkeep, setupStorageAndLoadData, showStorageStateAfterBoot } from "./storage";
 import * as Dropbox from "./storage/dropbox";
-import { moveLegacyDropboxLink } from "./storage/legacy/dropbox-link";
+import { moveLegacyDropboxLinkOnBoot } from "./storage/legacy/dropbox-link";
 import { StorageConnection } from "./storage/types";
 
 const debug = !import.meta.env.PROD;
@@ -93,7 +93,7 @@ const startTopHat = async () => {
     // Currency syncs
     updateSyncedCurrencies();
 
-    await moveLegacyDropboxLink();
+    await moveLegacyDropboxLinkOnBoot();
 };
 
 const getDebugVariablesAsync = (connection: StorageConnection) => async () => {

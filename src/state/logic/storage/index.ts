@@ -84,21 +84,21 @@ export const setupStorageAndLoadData = async (
                 if (from === "tab") dataWithoutUserChanges = null;
             },
             // Data saved by a newer version of the app open alongside this one, say: this tab stops
-            // saving and goes to the recovery screen, rather than load data it doesn't understand.
+            // saving and goes to the update screen, rather than load data it doesn't understand.
             // Boot may still be running, so it is told at once, before the slower rescue.
             onUnusableValue: (problem, contents) => freeze(getUnreadableState(problem, contents)),
             getLiveValue,
             hasUserChanges: () => TopHatStore.getState().data !== dataWithoutUserChanges,
-            chooseCopy: async (copies) => {
+            chooseCopy: async (copies, stillDisagree) => {
                 const choices = copies.map(
-                    ({ source, timestamp, value, isLive }, index): Choice => ({
+                    ({ source, timestamp, value, isLive, readAgain }, index): Choice => ({
                         copy: describeChoice("copy-" + index, source, timestamp, value),
                         // The library takes on exactly the value returned, so the app's own copy is taken
                         // as it is when chosen, with anything that changed while the user was choosing
-                        load: async () => (isLive ? getLiveValue() : value),
+                        load: async () => (isLive ? getLiveValue() : readAgain()),
                     })
                 );
-                return (await askUserToChoose(choices)).value;
+                return (await askUserToChoose(choices, stillDisagree)).value;
             },
         });
     } catch (error) {
@@ -279,21 +279,36 @@ let heldStorageState: StorageState | null = null;
 /** Choices are put to the user one at a time, should a second come up while one is open */
 let choosing: Promise<unknown> = Promise.resolve();
 
-const offerChoice = (choices: Choice[], reason: ConflictReason) => {
+const offerChoice = (choices: Choice[], reason: ConflictReason, stillDisagree?: () => Promise<boolean>) => {
     const asked = choosing.then(
         () =>
             new Promise<KeptCopy | null>((resolve) => {
                 choice = { choices, resolve, reason, restore: TopHatStore.getState().app.storage };
                 const copies = choices.map(({ copy }) => copy);
                 TopHatDispatch(AppSlice.actions.setStorageState({ type: "conflict", copies, reason }));
+                if (stillDisagree) closeChoiceOnceCopiesAgree(stillDisagree);
             })
     );
     choosing = asked;
     return asked;
 };
 
-const askUserToChoose = async (choices: Choice[]): Promise<KeptCopy> =>
-    (await offerChoice(choices, "changed-separately"))!;
+const askUserToChoose = async (choices: Choice[], stillDisagree?: () => Promise<boolean>): Promise<KeptCopy> =>
+    (await offerChoice(choices, "changed-separately", stillDisagree))!;
+
+const AGREEMENT_CHECK_MILLIS = 10 * 1000;
+
+/** Every open tab asks about the same disagreement, so an answer in one has to close the question in the others */
+const closeChoiceOnceCopiesAgree = async (stillDisagree: () => Promise<boolean>) => {
+    const open = choice;
+    const isOpen = () => choice === open && !frozenForRecovery;
+
+    while (isOpen()) {
+        await new Promise((resolve) => setTimeout(resolve, AGREEMENT_CHECK_MILLIS));
+        if (isOpen() && !(await stillDisagree()) && isOpen())
+            settleChoice({ id: "agreed-elsewhere", value: getLiveValue() });
+    }
+};
 
 /**
  * Asks whether to keep the browser's data or what a remote being linked holds, before anything is changed.
@@ -510,12 +525,12 @@ export const getProblemWithValue = (value: unknown): string | null => {
     if (user === undefined) return "The saved data has no user settings in it, so TopHat can't tell what it holds.";
 
     if (isFromNewerVersion(value))
-        return `This data was saved by a newer version of TopHat (generation ${user.generation}, where this version reads up to ${CURRENT_GENERATION}). Reloading the page may update TopHat.`;
+        return `This data was saved by a newer version of TopHat (generation ${user.generation}, where this version reads up to ${CURRENT_GENERATION}).`;
 
     return null;
 };
 
-const isFromNewerVersion = (value: unknown) => {
+export const isFromNewerVersion = (value: unknown) => {
     const users = (value as Partial<ListDataState> | null | undefined)?.user;
     return (
         Array.isArray(users) &&
