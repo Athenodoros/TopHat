@@ -2,18 +2,17 @@
  * The store TopHat saves into: a personal-storage-wrapper manager holding the whole of the data as
  * one value, the lists that `setFromStorage` takes, compressed into a single IndexedDB row.
  *
- * This is the only module that knows about the library. Boot, in `index.ts`, decides what the value
- * should be and what counts as usable, and keeps the store and Redux in step.
+ * This is the only module that knows about the library's manager. Boot, in `index.ts`, decides what
+ * the value should be and what counts as usable, and keeps the store and Redux in step.
  *
- * Today the browser's store is the only target, but the library can hold more, and TopHat's rules for
- * copies that disagree are wired in already: see `conflicts.ts`. The library's own rules would let one
+ * The browser's store is always one target, and a Dropbox account can be another (`dropbox.ts` links
+ * it). TopHat's own rules settle copies that disagree: see `conflicts.ts`. The library's would let one
  * copy silently write over another.
  */
 
 import {
     DefaultTarget,
     ErrorResult,
-    getSyncDataFromLocalStorage,
     IndexedDBTarget,
     NewSync,
     PersonalStorageManager,
@@ -22,7 +21,7 @@ import {
 } from "personal-storage-wrapper";
 import type { ListDataState } from "../../data";
 import { Disagreement, getChoices, LocalCopy, resolveCopies, TargetCopy, TargetHistory } from "./conflicts";
-import { StorageCopySource } from "./types";
+import { REMOTE_NAMES, StorageCopySource } from "./types";
 
 /** The manager's id, which names its broadcast channel and its list of targets, and the key of the row the data is saved under */
 export const STORE_ID = "tophat";
@@ -30,15 +29,21 @@ export const STORE_ID = "tophat";
 /** What there was of a value that couldn't be used: what it decoded to, or its bytes where it didn't decode */
 export type UnusableContents = { type: "value"; value: unknown } | { type: "raw"; raw: ArrayBuffer | null };
 
-/**
- * The store couldn't be read when it was opened. Nothing has been written to it. It is `unavailable`
- * where it couldn't be opened at all and never has been, so that there is nothing in it to lose.
- */
+/** The browser's store couldn't be read when it was opened, and may hold data. Nothing has been written to it. */
 export class StoreReadError extends Error {
-    constructor(message: string, readonly unavailable: boolean, readonly contents: UnusableContents) {
+    constructor(message: string, readonly contents: UnusableContents) {
         super(message);
     }
 }
+
+/**
+ * A remote target couldn't be read when the store was opened, and the browser's store holds nothing to
+ * start from instead. Nothing has been written anywhere: starting from the tutorial would replace the remote.
+ */
+export class RemoteReadError extends Error {}
+
+/** How often every target is checked for changes made elsewhere: another device's, for a remote */
+const POLL_SECONDS = 60;
 
 /** A copy offered to the user when the targets disagree */
 export interface StoreCopy {
@@ -53,14 +58,19 @@ export interface StoreCopy {
 export interface StoreCallbacks {
     /** Only called when the store is empty. Anything it throws is thrown by `openStore`, with nothing written. */
     getInitialValue: () => Promise<ListDataState>;
+    /** What to start from when the browser's store can't be opened, and nothing says it holds data */
+    getUnavailableValue: () => ListDataState;
     /** Why a value can't be used, or null if it can: every value read, or sent by another tab, is checked */
     validate: (value: unknown) => string | null;
-    /** A value that arrived from elsewhere - another tab, today - once the store is open */
-    onExternalValue: (value: ListDataState) => void;
+    isFromNewerVersion: (value: unknown) => boolean;
+    /** A value that arrived from elsewhere once the store was open */
+    onExternalValue: (value: ListDataState, from: "tab" | "target") => void;
     /** A value that can't be used arrived once the store was open. The store has already stopped saving. */
     onUnusableValue: (problem: string, contents: UnusableContents) => void;
     /** The value the app holds now, which may include changes that have yet to be saved */
     getLiveValue: () => ListDataState;
+    /** Whether the user has changed the value since it was loaded, rather than only TopHat's own upkeep */
+    hasUserChanges: () => boolean;
     /**
      * The targets disagree, and nothing says which copy supersedes the others. Resolves to the value of
      * the copy the user keeps, and until then the library writes nothing. It may never resolve.
@@ -68,16 +78,33 @@ export interface StoreCallbacks {
     chooseCopy: (copies: StoreCopy[]) => Promise<ListDataState>;
 }
 
+/** Where the value the store opened with came from */
+export type StoreStart =
+    | { type: "loaded" }
+    | { type: "initial" }
+    /** The browser's store couldn't be opened, so nothing is saved there, but a remote can still be added */
+    | { type: "unavailable"; reason: string };
+
+/** What a remote target already holds, once the caller has read it and decided what to keep */
+export type ExistingRemoteValue =
+    /** The app's value replaces it, if the target still holds it */
+    | { type: "replace"; value: ListDataState }
+    /** The usual rules settle it, which ask the user, since the target has no history yet */
+    | { type: "ask" };
+
 export interface Store {
     /** The latest value, which is the one to load: another tab may have saved since it was read */
     getValue: () => ListDataState;
-    /** Whether that value was read from the store, rather than made by `getInitialValue` */
-    loadedFromStore: boolean;
+    start: StoreStart;
     /** Resolves to whether the browser's copy now holds the value */
     save: (value: ListDataState) => Promise<boolean>;
     /** The library's syncs, which stay the same array until they change: see `isLocalSync` */
     getSyncs: () => readonly Sync<DefaultTarget>[];
     subscribeToSyncs: (listener: () => void) => () => void;
+    addRemote: (target: DefaultTarget, existing: ExistingRemoteValue) => Promise<void>;
+    removeSync: (sync: Sync<DefaultTarget>) => Promise<void>;
+    /** Puts back a sync that was removed, with the history that says whether its target has changed since */
+    restoreSync: (sync: Sync<DefaultTarget>) => Promise<void>;
     close: () => void;
     debugVariables: Record<string, unknown>;
 }
@@ -89,6 +116,7 @@ export interface Store {
 export const openStore = async (callbacks: StoreCallbacks): Promise<Store> => {
     let opened = false;
     let refusedOnStartup: ErrorResult | null = null;
+    let unavailable: Extract<StoreStart, { type: "unavailable" }> | null = null;
 
     const { manager, startSource, syncsSource } = await PersonalStorageManager.create<ListDataState>(
         callbacks.getInitialValue,
@@ -97,18 +125,37 @@ export const openStore = async (callbacks: StoreCallbacks): Promise<Store> => {
             getDefaultSyncs,
             validate: callbacks.validate,
 
-            // Other tabs' changes come over the broadcast channel, and there is nothing else to poll
-            pollPeriodInSeconds: null,
+            pollPeriodInSeconds: POLL_SECONDS,
 
-            // With a single target, this is every failure to read it: the library would otherwise carry on
-            // with the initial value, which here would copy the old database over a store that has data
+            // Every target was empty or failed. The library would carry on with the initial value, which
+            // would replace what a remote that failed holds, or copy the old database over a browser store
+            // that failed but has data.
             handleAllEmptyAndFailedSyncsOnStartup: async (results) => {
-                throw getReadError(results.find(({ value }) => value.type === "error")!.value as ErrorResult);
+                if (refusedOnStartup !== null) throw getReadError(refusedOnStartup);
+
+                // There is nothing to carry on from here, so a damaged remote goes to recovery after all
+                const damaged = results.find(({ value }) => value.error === "CORRUPT_VALUE");
+                if (damaged) throw getReadError(damaged.value as ErrorResult);
+
+                const remote = results.find(({ sync, value }) => !isLocalSync(sync) && value.type === "error");
+                if (remote) throw getRemoteReadError(remote.sync, remote.value as ErrorResult);
+
+                const local = results.find(({ sync }) => isLocalSync(sync))!.value as ErrorResult;
+                if (local.error !== "OFFLINE" || mayHoldData(results.map(({ sync }) => sync)))
+                    throw getReadError(local);
+
+                unavailable = { type: "unavailable", reason: UNAVAILABLE_MESSAGE };
+                return { behaviour: "VALUE", value: callbacks.getUnavailableValue() };
             },
 
             // A refusal during startup is thrown once the manager is created: with more than one target,
             // the others may have been read without one. Afterwards, nothing more is saved.
-            onUnreadableValue: (error) => {
+            // A remote that holds damaged data isn't written to, and its status says so, but the browser's
+            // copy is as good as ever. Data from a newer version still stops everything: this one is out of date.
+            onUnreadableValue: (error, source) => {
+                const isRemote = source.type === "SYNC" && !isLocalSync(source.sync);
+                if (isRemote && !callbacks.isFromNewerVersion(error.decoded)) return;
+
                 if (!opened) {
                     refusedOnStartup ??= error;
                     return;
@@ -120,7 +167,7 @@ export const openStore = async (callbacks: StoreCallbacks): Promise<Store> => {
 
             onValueUpdate: (value, origin) => {
                 if (!opened || origin === "CREATION" || origin === "LOCAL") return;
-                callbacks.onExternalValue(value);
+                callbacks.onExternalValue(value, origin === "BROADCAST" ? "tab" : "target");
             },
 
             // Both are decided by `conflicts.ts`, from what the library knows of each target's history. When
@@ -174,7 +221,14 @@ export const openStore = async (callbacks: StoreCallbacks): Promise<Store> => {
         }));
         const live = callbacks.getLiveValue();
 
-        const resolution = resolveCopies({ local, remotes: remoteCopies, original, live, withoutHistory });
+        const resolution = resolveCopies({
+            local,
+            remotes: remoteCopies,
+            original,
+            live,
+            liveHasUserChanges: callbacks.hasUserChanges(),
+            withoutHistory,
+        });
         if (resolution.type === "keep") return resolution.value;
 
         const copies =
@@ -186,13 +240,17 @@ export const openStore = async (callbacks: StoreCallbacks): Promise<Store> => {
 
     return {
         getValue: manager.getValue,
-        loadedFromStore: startSource === "TARGET",
+        start: unavailable ?? { type: startSource === "TARGET" ? "loaded" : "initial" },
         save: async (value) => (await manager.setValue(value)).saved.some(isLocalSync),
         getSyncs: manager.getSyncsState,
         subscribeToSyncs: manager.subscribeToSyncs,
+        addRemote: (target, existing) =>
+            manager.addTarget(target, existing.type === "replace" ? { replacing: existing.value } : {}),
+        removeSync: manager.removeSync,
+        // Behind, since it has missed anything saved while it was removed. A copy, as the manager's syncs are frozen.
+        restoreSync: (sync) => manager.addSync({ ...sync, status: { type: "BEHIND", cause: "INHERITED" } }),
         close: manager.close,
-        // Only the local target is ever saved, so a list of targets that couldn't be read loses nothing
-        // worth telling the user about - but it is worth being able to see
+        // A list of targets that couldn't be read loses any remote listed in it, which is worth being able to see
         debugVariables: { manager, syncsSource },
     };
 };
@@ -229,7 +287,7 @@ const toCopy = (sync: Sync<DefaultTarget>, { timestamp, value }: TimestampedValu
             : {
                   type: "known",
                   movedOn: timestamp.valueOf() !== new Date(sync.lastProcessedWriteTime).valueOf(),
-                  missedWrite: sync.status.type !== "IN_STEP",
+                  missedWrite: sync.status.type === "BEHIND" || sync.status.type === "UNREADABLE",
               };
     return { timestamp, value, history };
 };
@@ -240,16 +298,24 @@ const USED_BUT_UNAVAILABLE_MESSAGE =
     "TopHat could not open the browser's data store, although it has saved data there before.";
 
 /**
- * Whether a manager has opened the store in this browser before: every one that does saves its list of
- * targets. A store that can't be opened then may well hold data, and must not look like a new install.
+ * Whether the browser's store may hold data, going by the syncs the manager started with: the library
+ * has written to it or read from it before, or the data is synced somewhere else too. A store that
+ * can't be opened then must not look like a new install.
  */
-const hasBeenOpenedBefore = () => getSyncDataFromLocalStorage(STORE_ID) !== null;
+const mayHoldData = (syncs: Sync<DefaultTarget>[]) =>
+    syncs.some((sync) => !isLocalSync(sync) || sync.lastProcessedWriteTime !== undefined);
+
+const getRemoteReadError = (sync: Sync<DefaultTarget>, error: ErrorResult) => {
+    const name = REMOTE_NAMES[sync.target.type] ?? "a remote copy";
+    const problem = error.error === "OFFLINE" ? `TopHat could not reach ${name}` : `TopHat could not read ${name}`;
+    const detail = error.detail ? ` (${error.detail})` : "";
+    return new RemoteReadError(
+        `${problem}, and there is no data saved in this browser to start from instead. Nothing has been changed.${detail}`
+    );
+};
 
 const getReadError = (error: ErrorResult) => {
-    if (error.error === "OFFLINE")
-        return hasBeenOpenedBefore()
-            ? new StoreReadError(USED_BUT_UNAVAILABLE_MESSAGE, false, { type: "raw", raw: null })
-            : new StoreReadError(UNAVAILABLE_MESSAGE, true, { type: "raw", raw: null });
+    if (error.error === "OFFLINE") return new StoreReadError(USED_BUT_UNAVAILABLE_MESSAGE, { type: "raw", raw: null });
 
     // A value that decoded but failed validation is described by the validation itself
     const message =
@@ -259,7 +325,7 @@ const getReadError = (error: ErrorResult) => {
             ? error.detail ?? "The saved data can't be used."
             : "The saved data is damaged, and could not be decoded" + (error.detail ? ": " + error.detail : ".");
 
-    return new StoreReadError(message, false, getContents(error));
+    return new StoreReadError(message, getContents(error));
 };
 
 const getContents = ({ decoded, buffer }: ErrorResult): UnusableContents =>

@@ -40,7 +40,7 @@ export const readDataFile = async (file: File): Promise<DataState> => {
     return parseDataJSON(await files[0].async("string"));
 };
 
-const parseDataJSON = (contents: string): DataState => {
+export const parseDataJSON = (contents: string): DataState => {
     let data;
     try {
         data = JSON.parse(contents);

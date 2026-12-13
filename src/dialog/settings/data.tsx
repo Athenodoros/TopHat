@@ -5,13 +5,15 @@ import JSZip from "jszip";
 import { toPairs } from "lodash";
 import Papa from "papaparse";
 import React, { useCallback, useState } from "react";
+import { setPopupAlert } from "../../app/popups";
 import { createAndDownloadFile } from "../../shared/data";
 import { handleTextFieldChange } from "../../shared/events";
-import { TopHatDispatch, TopHatStore } from "../../state";
-import { DataSlice } from "../../state/data";
+import { TopHatStore } from "../../state";
 import { DataKeys } from "../../state/data/types";
 import { importJSONData } from "../../state/logic/import";
-import { initialiseDemoData } from "../../state/logic/startup";
+import { restartDemo, wipeAllData } from "../../state/logic/startup";
+import { useSyncs } from "../../state/logic/storage";
+import { findDropboxSync } from "../../state/logic/storage/dropbox";
 import { Greys, WHITE } from "../../styles/colours";
 import { EditValueContainer } from "../shared";
 import { SettingsDialogContents, SettingsDialogDivider, SettingsDialogPage } from "./shared";
@@ -74,25 +76,26 @@ const createCSVDownload = () => {
 };
 
 export const DialogImportContents: React.FC = () => {
+    const isSynced = findDropboxSync(useSyncs()) !== undefined;
     const [text, setText] = useState("");
+    const [running, setRunning] = useState<"demo" | "wipe" | null>(null);
     const ButtonProps = {
         variant: "outlined",
         color: "error",
         sx: ActionSx,
-        disabled: text.toUpperCase() !== "PERMANENTLY DELETE ALL DATA",
+        disabled: running !== null || text.toUpperCase() !== "PERMANENTLY DELETE ALL DATA",
     } as const;
 
-    const [demoLoading, setDemoLoading] = useState(false);
-    const handleDemoRestart = useCallback(() => {
-        setDemoLoading(true);
+    const run = useCallback((type: "demo" | "wipe", action: () => Promise<void>) => {
+        setRunning(type);
         setTimeout(
             () =>
-                initialiseDemoData().then(() => {
-                    setDemoLoading(false);
-                }),
+                action()
+                    .catch((error: Error) => setPopupAlert({ message: error.message, severity: "error" }))
+                    .finally(() => setRunning(null)),
             0
         );
-    }, [setDemoLoading]);
+    }, []);
 
     return (
         <SettingsDialogPage title="Data Import and Deletion">
@@ -118,39 +121,39 @@ export const DialogImportContents: React.FC = () => {
                 >
                     <Typography variant="body2" sx={ItalicsSx}>
                         <strong>Import</strong> - Upload a JSON export of a TopHat state to recreate it.
+                        {isSynced ? " It replaces the data in Dropbox too, and on every device synced to it." : ""}
                     </Typography>
                 </EditValueContainer>
                 <EditValueContainer
                     label={
                         <Button
                             {...ButtonProps}
-                            onClick={handleDemoRestart}
-                            variant={demoLoading ? "contained" : "outlined"}
+                            onClick={() => run("demo", restartDemo)}
+                            variant={running === "demo" ? "contained" : "outlined"}
                         >
-                            {demoLoading ? (
-                                <Box sx={{ transform: "scale(0.3)", transformOrigin: "center" }}>
-                                    <CircularProgress size="small" sx={{ color: WHITE }} />
-                                </Box>
-                            ) : (
-                                "Restart Demo"
-                            )}
+                            {running === "demo" ? <RunningIcon /> : "Restart Demo"}
                         </Button>
                     }
                 >
                     <Typography variant="body2" sx={ItalicsSx}>
                         <strong>Restart Demo</strong> - Wipe all data stored in TopHat and restart with example data.
+                        {isSynced ? UNLINKS_DROPBOX : ""}
                     </Typography>
                 </EditValueContainer>
                 <EditValueContainer
                     label={
-                        <Button {...ButtonProps} onClick={deleteAllData}>
-                            Wipe Data
+                        <Button
+                            {...ButtonProps}
+                            onClick={() => run("wipe", wipeAllData)}
+                            variant={running === "wipe" ? "contained" : "outlined"}
+                        >
+                            {running === "wipe" ? <RunningIcon /> : "Wipe Data"}
                         </Button>
                     }
                 >
                     <Typography variant="body2" sx={ItalicsSx}>
-                        <strong>Delete all Data</strong> - Wipe all data stored in TopHat and restart with an empty
-                        state.
+                        <strong>Wipe Data</strong> - Wipe all data stored in TopHat and restart with an empty state.
+                        {isSynced ? UNLINKS_DROPBOX : ""}
                     </Typography>
                 </EditValueContainer>
             </SettingsDialogContents>
@@ -158,7 +161,13 @@ export const DialogImportContents: React.FC = () => {
     );
 };
 
-const deleteAllData = () => TopHatDispatch(DataSlice.actions.reset());
+const UNLINKS_DROPBOX = " Dropbox is unlinked first, so the data there, and on other devices, is kept.";
+
+const RunningIcon: React.FC = () => (
+    <Box sx={{ transform: "scale(0.3)", transformOrigin: "center" }}>
+        <CircularProgress size="small" sx={{ color: WHITE }} />
+    </Box>
+);
 
 const reader = new FileReader();
 reader.onload = () => importJSONData(reader.result as string);

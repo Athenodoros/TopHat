@@ -34,7 +34,7 @@ import { DateTime } from "luxon";
 import { AnyAction } from "redux";
 import { applyPatch } from "rfc6902";
 import { mapValuesWithKeys, takeWithDefault, updateListSelection } from "../../shared/data";
-import { CURRENCY_NOTIFICATION_ID, DROPBOX_NOTIFICATION_ID } from "../logic/notifications/types";
+import { CURRENCY_NOTIFICATION_ID, DROPBOX_LINK_EXPIRED_NOTIFICATION_ID } from "../logic/notifications/types";
 import { useSelector } from "../shared/hooks";
 import {
     BaseBalanceValues,
@@ -256,7 +256,7 @@ export const DataSlice = createSlice({
             adapters.user.updateOne(state.user, { id: StubUserID, changes: { generation } });
         },
         updateTransactionSummaryStartDates: (state) => {
-            rewindDisplaySpec = { message: "Automated cache update" };
+            rewindDisplaySpec = { message: "Automated cache update", suppressSnack: true };
 
             updateTransactionSummaryStartDates(state);
         },
@@ -545,10 +545,22 @@ export const DataSlice = createSlice({
             rewindDisplaySpec = { message: "Notification state toggled", suppressSnack: true };
         },
 
-        removeDropoxSync: (state) => {
-            state.user.entities[StubUserID]!.dropbox = undefined;
-            adapters.notification.removeOne(state.notification, DROPBOX_NOTIFICATION_ID);
-            rewindDisplaySpec = { message: "Dropbox sync removed!" };
+        // The Dropbox link an earlier version kept in the user's settings, once it is moved over, redundant, or
+        // refused by Dropbox. Kept out of the history, which would otherwise hold the token. Without `expired`,
+        // an account has been linked or the link given up, so an earlier warning that it expired goes too.
+        clearLegacyDropboxLink: (state, { payload }: PayloadAction<{ expired: boolean }>) => {
+            const user = state.user.entities[StubUserID]!;
+            const isWarned = DROPBOX_LINK_EXPIRED_NOTIFICATION_ID in state.notification.entities;
+            if (user.dropbox === undefined && (payload.expired || !isWarned)) return;
+
+            user.dropbox = undefined;
+            if (payload.expired)
+                adapters.notification.upsertOne(state.notification, {
+                    id: DROPBOX_LINK_EXPIRED_NOTIFICATION_ID,
+                    contents: "",
+                });
+            else adapters.notification.removeOne(state.notification, DROPBOX_LINK_EXPIRED_NOTIFICATION_ID);
+            rewindDisplaySpec = { message: "Earlier Dropbox link removed", suppressPatch: true, suppressSnack: true };
         },
 
         createInitialPatchState: (state) => {
@@ -778,7 +790,8 @@ const updateTransactionSummaryStartDates = (state: DataState) => {
         state[category].ids.forEach((id) => {
             const history = state[category].entities[id]!.transactions;
             const difference = getCurrentMonth().diff(parseDate(history.start), "months").months;
-            if (difference !== 0) {
+            // Data synced from a device whose clock is ahead may already be in the next month
+            if (difference > 0) {
                 const extend = (values: number[]) =>
                     range(difference)
                         .map((_) => 0)

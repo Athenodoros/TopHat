@@ -448,7 +448,7 @@ export const OldUser: User = {
     uncategorisedTransactionsAlerted: false,
 };
 
-export const OldNotification: Notification = { id: "dropbox-sync-broken", contents: "" };
+export const OldNotification: Notification = { id: "currency-sync-broken", contents: "" };
 
 export const OldPatch: PatchGroup = {
     id: "old-patch",

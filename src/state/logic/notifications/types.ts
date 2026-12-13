@@ -3,7 +3,6 @@ import { IconType } from "../../../shared/types";
 import { DataState } from "../../data";
 import type { User } from "../../data/types";
 import type { getSyncs } from "../storage";
-import type { StorageState } from "../storage/types";
 
 export interface NotificationDisplayMetadata {
     icon: IconType;
@@ -35,7 +34,6 @@ export interface DeviceNotificationDefinition {
 
 /** What device notifications are worked out from */
 export interface DeviceState {
-    storage: StorageState;
     syncs: ReturnType<typeof getSyncs>;
     user: User;
 }
@@ -45,7 +43,7 @@ export const DEMO_NOTIFICATION_ID = "demo";
 export const ACCOUNTS_NOTIFICATION_ID = "old-accounts";
 export const CURRENCY_NOTIFICATION_ID = "currency-sync-broken";
 export const DEBT_NOTIFICATION_ID = "debt-level";
-export const DROPBOX_NOTIFICATION_ID = "dropbox-sync-broken";
+export const DROPBOX_LINK_EXPIRED_NOTIFICATION_ID = "dropbox-link-expired";
 export const MILESTONE_NOTIFICATION_ID = "new-milestone";
 export const UNCATEGORISED_NOTIFICATION_ID = "uncategorised-transactions";
 
@@ -53,7 +51,13 @@ export const UNCATEGORISED_NOTIFICATION_ID = "uncategorised-transactions";
 export const RETIRED_NOTIFICATION_IDS = [
     // The IDB warning, which is a device notification now
     "idb-sync-failed",
+    // The old Dropbox backup failing, which a Dropbox device notification says now
+    "dropbox-sync-broken",
 ];
 
 // Device notifications, which are never saved
 export const IDB_DEVICE_NOTIFICATION_ID = "idb-not-saving";
+export const IDB_REMOTE_ONLY_DEVICE_NOTIFICATION_ID = "idb-remote-only";
+export const DROPBOX_FAILING_DEVICE_NOTIFICATION_ID = "dropbox-failing";
+export const DROPBOX_UNREADABLE_DEVICE_NOTIFICATION_ID = "dropbox-unreadable";
+export const DROPBOX_LEGACY_LINK_DEVICE_NOTIFICATION_ID = "dropbox-legacy-link";

@@ -1,19 +1,24 @@
 import { createNextState } from "@reduxjs/toolkit";
 import { isEqual } from "lodash-es";
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo } from "react";
 import { shallowEqual } from "react-redux";
 import { TopHatDispatch, TopHatStore } from "../..";
 import { zipObject } from "../../../shared/data";
 import { DataSlice, DataState, removeNotification, subscribeToDataUpdates, toListDataState } from "../../data";
 import { Notification, StubUserID } from "../../data/types";
 import { useSelector } from "../../shared/hooks";
-import { getSyncs, subscribeToSyncs } from "../storage";
+import { useSyncs } from "../storage";
 import { AccountNotificationDefinition } from "./variants/accounts";
 import { CurrencyNotificationDefinition } from "./variants/currency";
 import { DebtNotificationDefinition } from "./variants/debt";
 import { DemoNotificationDefinition } from "./variants/demo";
-import { DropboxNotificationDefinition } from "./variants/dropbox";
-import { IDBNotificationDefinition } from "./variants/idb";
+import {
+    DropboxFailingNotificationDefinition,
+    DropboxLegacyLinkNotificationDefinition,
+    DropboxLinkExpiredNotificationDefinition,
+    DropboxUnreadableNotificationDefinition,
+} from "./variants/dropbox";
+import { IDBNotificationDefinition, IDBRemoteOnlyNotificationDefinition } from "./variants/idb";
 import {
     DeviceNotificationDefinition,
     DeviceState,
@@ -31,7 +36,7 @@ const rules = [
     MilestoneNotificationDefinition,
     UncategorisedNotificationDefinition,
     CurrencyNotificationDefinition,
-    DropboxNotificationDefinition,
+    DropboxLinkExpiredNotificationDefinition,
 ] as const;
 
 const definitions = zipObject(
@@ -43,7 +48,13 @@ const runNotificationRules = (previous: DataState | undefined, current: DataStat
     rules.forEach((rule) => rule.maybeUpdateState && rule.maybeUpdateState(previous, current));
 };
 
-const deviceDefinitions: DeviceNotificationDefinition[] = [IDBNotificationDefinition];
+const deviceDefinitions: DeviceNotificationDefinition[] = [
+    IDBNotificationDefinition,
+    IDBRemoteOnlyNotificationDefinition,
+    DropboxFailingNotificationDefinition,
+    DropboxUnreadableNotificationDefinition,
+    DropboxLegacyLinkNotificationDefinition,
+];
 
 /**
  * Every notification to show, device notifications first. A saved one this version has no rule for - added
@@ -71,10 +82,9 @@ export const useNotifications = () => {
         (state) => state.data.notification.ids.map((id) => state.data.notification.entities[id]!),
         shallowEqual
     );
-    const storage = useSelector((state) => state.app.storage);
-    const syncs = useSyncExternalStore(subscribeToSyncs, getSyncs);
+    const syncs = useSyncs();
     const user = useSelector((state) => state.data.user.entities[StubUserID]!);
-    return useMemo(() => getNotifications(saved, { storage, syncs, user }), [saved, storage, syncs, user]);
+    return useMemo(() => getNotifications(saved, { syncs, user }), [saved, syncs, user]);
 };
 
 export const initialiseNotificationUpdateHook = () => {
