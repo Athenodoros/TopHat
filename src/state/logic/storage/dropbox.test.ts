@@ -380,52 +380,6 @@ describe("Unlinking", () => {
         await vi.waitFor(async () => expect(getReference(await readFromStore())).toBe("CHANGED"));
         expect(getReference(dropbox.readValue())).toBe("BROWSER");
     });
-
-    test("can be undone, which sends what changed here in the meantime without asking", async () => {
-        const tab = await bootAndLink(withReference("BROWSER"));
-        const { dispatch, actions, storage } = tab;
-        const { unlinkDropbox, relinkDropbox } = await getDropbox();
-
-        const removed = (await unlinkDropbox())!;
-        dispatch(actions.updateTransactions([{ id: 1, changes: { reference: "CHANGED" } }]));
-        await vi.waitFor(async () => expect(getReference(await readFromStore())).toBe("CHANGED"));
-
-        await settle(relinkDropbox(removed));
-        await vi.waitFor(() => expect(getReference(dropbox.readValue())).toBe("CHANGED"));
-        await vi.waitFor(() => expect(getDropboxSync(tab)?.status).toEqual({ type: "IN_STEP" }));
-        expect(storage()).toEqual({ type: "loaded" });
-        expect(readSavedTargetTypes()).toEqual(["indexeddb", "dropbox"]);
-    });
-
-    test("can be undone offline, and catches up without asking once Dropbox can be reached", async () => {
-        const tab = await bootAndLink(withReference("BROWSER"));
-        const { dispatch, actions, storage } = tab;
-        const { unlinkDropbox, relinkDropbox } = await getDropbox();
-
-        const removed = (await unlinkDropbox())!;
-        setOnline(false);
-        dispatch(actions.updateTransactions([{ id: 1, changes: { reference: "CHANGED" } }]));
-        await settle(relinkDropbox(removed));
-        expect(getDropboxSync(tab)?.status).toEqual({ type: "BEHIND", cause: "OFFLINE" });
-
-        setOnline(true);
-        await vi.advanceTimersByTimeAsync(60 * 1000);
-        await vi.waitFor(() => expect(getReference(dropbox.readValue())).toBe("CHANGED"));
-        expect(storage()).toEqual({ type: "loaded" });
-    });
-
-    test("asks the user when it is undone, if the account has changed elsewhere in the meantime", async () => {
-        const { dispatch, actions, storage } = await bootAndLink(withReference("BROWSER"));
-        const { unlinkDropbox, relinkDropbox } = await getDropbox();
-
-        const removed = (await unlinkDropbox())!;
-        dropbox.putValue(withReference("OTHER"));
-        dispatch(actions.updateTransactions([{ id: 1, changes: { reference: "HERE" } }]));
-
-        void relinkDropbox(removed);
-        await vi.waitFor(() => expect(storage()).toMatchObject({ type: "conflict" }));
-        expect(getReference(dropbox.readValue())).toBe("OTHER");
-    });
 });
 
 describe("Changes made on another device", () => {
@@ -437,6 +391,32 @@ describe("Changes made on another device", () => {
 
         await vi.waitFor(() => expect(data().transaction.entities[1]!.reference).toBe("OTHER"));
         await vi.waitFor(async () => expect(getReference(await readFromStore())).toBe("OTHER"));
+    });
+
+    test("are taken as soon as the user comes back to the tab, rather than on the next poll", async () => {
+        const { data } = await bootAndLink(withReference("BROWSER"));
+
+        dropbox.putValue(withReference("OTHER"));
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.waitFor(() => expect(data().transaction.entities[1]!.reference).toBe("OTHER"), { timeout: 5000 });
+    });
+
+    test("are taken without asking when only currency rates have changed here", async () => {
+        const tab = await bootAndLink(withReference("BROWSER"));
+        const { applyUpkeep } = await import("./index");
+        const id = tab.data().currency.ids[0] as number;
+        const rates = [{ month: getCurrentMonthString(), value: 1.23 }];
+
+        setOnline(false);
+        applyUpkeep(() => tab.dispatch(tab.actions.updateCurrencyRates([{ id, rates }])), { worthSaving: true });
+        expect(tab.data().currency.entities[id]!.rates).toEqual(rates);
+        await runChangeThrough();
+        setOnline(true);
+
+        dropbox.putValue(withReference("OTHER"));
+        await vi.advanceTimersByTimeAsync(60 * 1000);
+        await vi.waitFor(() => expect(tab.data().transaction.entities[1]!.reference).toBe("OTHER"));
+        expect(tab.storage()).toEqual({ type: "loaded" });
     });
 
     test("are never written over by a save here: both copies changed, so the user chooses", async () => {
@@ -490,9 +470,13 @@ describe("A question about which copy to keep, left open", () => {
             await keepIn(second, secondStorage, type);
             const kept = type === "browser" ? "HERE" : "OTHER";
             await vi.waitFor(() => expect(getReference(dropbox.readValue())).toBe(kept));
+            await vi.waitFor(async () => expect(getReference(await readFromStore())).toBe(kept));
 
-            await vi.advanceTimersByTimeAsync(10 * 1000);
-            await vi.waitFor(() => expect(first.storage()).toEqual({ type: "loaded" }));
+            // More than one check if need be, since one may have been under way when the copies came to agree
+            await vi.waitFor(async () => {
+                await vi.advanceTimersByTimeAsync(10 * 1000);
+                expect(first.storage()).toEqual({ type: "loaded" });
+            });
             expect(getShownReference(first)).toBe(kept);
 
             // And both tabs carry on saving
@@ -874,6 +858,43 @@ describe("The link an earlier version made", () => {
             expect(await settle(moved)).toEqual({ type: "linked", kept: "dropbox", isInStep: true });
             expect(tab.data().user.entities[0]!.dropbox).toBeUndefined();
         });
+
+        test("says the link has expired, when it has by the time the user asks to move it", async () => {
+            const declined = await bootToChoice();
+            declined.choice.decline();
+            await settle(declined.booted);
+            closeOpenManagers();
+
+            dropbox.refreshTokens.clear();
+            await bootTopHat();
+            const { moveLegacyDropboxLink } = await import("./legacy/dropbox-link");
+            expect(await settle(moveLegacyDropboxLink())).toMatchObject({
+                type: "failed",
+                message: expect.stringContaining("no longer accepts the link"),
+            });
+        });
+
+        test.each(["browser", "remote"] as const)(
+            "stops asking in a second tab once the user has kept the %s copy in the first",
+            async (type) => {
+                const first = await bootToChoice();
+                moveClockForward();
+                const second = await bootToChoice();
+                moveClockForward();
+
+                await first.choice.keep(type);
+                await settle(first.booted);
+                await settle(second.booted);
+
+                const kept = type === "browser" ? "BROWSER" : "DROPBOX";
+                expect(second.tab.storage()).toEqual({ type: "loaded" });
+                expect(second.tab.data().transaction.entities[1]!.reference).toBe(kept);
+                expect(second.tab.data().user.entities[0]!.dropbox).toBeUndefined();
+                expect(getDropboxSync(second.tab)).toBeDefined();
+                expect(getReference(dropbox.readValue())).toBe(kept);
+                expect(localStorage.getItem("tophat-legacy-dropbox-link-declined")).toBeNull();
+            }
+        );
     });
 });
 

@@ -107,8 +107,6 @@ export interface Store {
     subscribeToSyncs: (listener: () => void) => () => void;
     addRemote: (target: DefaultTarget, existing: ExistingRemoteValue) => Promise<void>;
     removeSync: (sync: Sync<DefaultTarget>) => Promise<void>;
-    /** Puts back a sync that was removed, with the history that says whether its target has changed since */
-    restoreSync: (sync: Sync<DefaultTarget>) => Promise<void>;
     close: () => void;
     debugVariables: Record<string, unknown>;
 }
@@ -209,6 +207,11 @@ export const openStore = async (callbacks: StoreCallbacks): Promise<Store> => {
         throw getReadError(refusedOnStartup);
     }
 
+    // Before the user edits a copy that another device may have changed. A closed manager ignores it.
+    document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") void manager.poll();
+    });
+
     /** Settles a disagreement by the rules, or by asking the user where they can't */
     async function resolveConflict(
         original: ListDataState,
@@ -255,8 +258,6 @@ export const openStore = async (callbacks: StoreCallbacks): Promise<Store> => {
         addRemote: (target, existing) =>
             manager.addTarget(target, existing.type === "replace" ? { replacing: existing.value } : {}),
         removeSync: manager.removeSync,
-        // Behind, since it has missed anything saved while it was removed. A copy, as the manager's syncs are frozen.
-        restoreSync: (sync) => manager.addSync({ ...sync, status: { type: "BEHIND", cause: "INHERITED" } }),
         close: manager.close,
         // A list of targets that couldn't be read loses any remote listed in it, which is worth being able to see
         debugVariables: { manager, syncsSource },

@@ -60,11 +60,13 @@ export const moveLegacyDropboxLink = (): Promise<DropboxLinkOutcome | { type: "n
         }
 
         if (target.error === "INVALID_AUTH") clearLink({ expired: true });
-        return { type: "failed", message: describeError(UNREADABLE_ACCOUNT, target) };
+        return { type: "failed", message: describeError(UNREADABLE_ACCOUNT, target, LINK_REFUSED) };
     });
 
 const getLink = () => TopHatStore.getState().data.user.entities[StubUserID]?.dropbox;
 
 const clearLink = (payload: { expired: boolean }) => TopHatDispatch(DataSlice.actions.clearLegacyDropboxLink(payload));
 
+const LINK_REFUSED =
+    "Dropbox no longer accepts the link an earlier version of TopHat made. Link the account again to keep syncing.";
 const MOVE_FAILED = "TopHat could not move the Dropbox link an earlier version made";

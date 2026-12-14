@@ -18,7 +18,6 @@ import {
     isFromNewerVersion,
     loadRemoteValue,
     removeRemoteSync,
-    restoreRemoteSync,
 } from "./index";
 import { readLegacyDropboxBackup } from "./legacy/dropbox";
 
@@ -38,6 +37,8 @@ export type DropboxLinkOutcome =
     | { type: "linked"; kept: "browser" | "dropbox"; isInStep: boolean }
     | { type: "sign-in-cancelled" }
     | { type: "declined-to-choose" }
+    /** Another tab linked an account while this one was asking which copy to keep */
+    | { type: "linked-in-another-tab" }
     /** The account holds data from a newer version of TopHat, so this one has to be updated first */
     | { type: "outdated" }
     | { type: "failed"; message: string };
@@ -77,29 +78,17 @@ const signInAndConnect = async (): Promise<DropboxLinkOutcome> => {
     return connectAccount(signedIn.value, "user-asked");
 };
 
-/**
- * Stops syncing to Dropbox. What is in the account, and in the browser, is left as it is. The sync it
- * returns can be given to `relinkDropbox` to undo it.
- */
-export const unlinkDropbox = async (): Promise<Sync<DropboxTarget> | null> => {
+/** Stops syncing to Dropbox. What is in the account, and in the browser, is left as it is. */
+export const unlinkDropbox = async () => {
     const sync = findDropboxSync(getSyncs());
-    if (sync === undefined) return null;
-
-    await removeRemoteSync(sync);
-    return sync;
+    if (sync) await removeRemoteSync(sync);
 };
 
-/** Carries on from where the sync left off, so the user is only asked which copy to keep if the account has changed */
-export const relinkDropbox = async (sync: Sync<DropboxTarget>) => {
-    const problem = getLinkProblem();
-    if (problem) throw new Error(problem);
-
-    await restoreRemoteSync(sync);
-};
+const isDropboxLinked = () => findDropboxSync(getSyncs()) !== undefined;
 
 const getLinkProblem = () =>
     getRemoteChangeProblem() ??
-    (findDropboxSync(getSyncs()) ? "A Dropbox account is linked already. Remove it to link another." : null);
+    (isDropboxLinked() ? "A Dropbox account is linked already. Remove it to link another." : null);
 
 /**
  * Deciding which copy to keep
@@ -161,7 +150,8 @@ const decide = (account: AccountCopy | { type: "empty" }, browser: ListDataState
 };
 
 const askWhichCopyToKeep = async (target: DropboxTarget, copy: AccountCopy) => {
-    const kept = await askWhichToKeepWhenLinking(target, copy);
+    const kept = await askWhichToKeepWhenLinking(target, copy, isDropboxLinked);
+    if (kept === null && isDropboxLinked()) return { type: "linked-in-another-tab" } as const;
     if (kept === null) return { type: "decline" } as const;
     return kept === "remote"
         ? ({ type: "keep-dropbox", value: copy.value } as const)
@@ -177,6 +167,7 @@ export const connectAccount = async (target: DropboxTarget, reason: LinkReason):
 
     const decision = decide(account, toListDataState(TopHatStore.getState().data), reason);
     const settled = decision.type === "ask" ? await askWhichCopyToKeep(target, decision.copy) : decision;
+    if (settled.type === "linked-in-another-tab") return settled;
     if (settled.type === "decline") return { type: "declined-to-choose" };
 
     const problemSinceAsking = getLinkProblem();

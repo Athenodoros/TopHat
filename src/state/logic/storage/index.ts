@@ -40,7 +40,7 @@ import {
 } from "./legacy";
 import { CURRENT_GENERATION, handleMigrationsAndUpdates } from "./migrations";
 import { rescueStorageContents } from "./rescue";
-import { ExistingRemoteValue, openStore, Store, StoreReadError, UnusableContents } from "./store";
+import { ExistingRemoteValue, isLocalSync, openStore, Store, StoreReadError, UnusableContents } from "./store";
 import { ConflictReason, StorageConnection, StorageCopy, StorageState } from "./types";
 
 /** Data was found that can't be used, so nothing was written with it */
@@ -266,7 +266,7 @@ interface KeptCopy {
 /** The choice the user has yet to make, or null. Nothing is saved anywhere while there is one. */
 let choice: {
     choices: Choice[];
-    /** Null if the user backed out, which only a choice made while linking a remote offers */
+    /** Null if nothing was chosen, which only happens while linking a remote: see `askWhichToKeepWhenLinking` */
     resolve: (kept: KeptCopy | null) => void;
     reason: ConflictReason;
     /** What was on screen when the choice was put to the user */
@@ -279,14 +279,14 @@ let heldStorageState: StorageState | null = null;
 /** Choices are put to the user one at a time, should a second come up while one is open */
 let choosing: Promise<unknown> = Promise.resolve();
 
-const offerChoice = (choices: Choice[], reason: ConflictReason, stillDisagree?: () => Promise<boolean>) => {
+const offerChoice = (choices: Choice[], reason: ConflictReason, onOffered?: () => void) => {
     const asked = choosing.then(
         () =>
             new Promise<KeptCopy | null>((resolve) => {
                 choice = { choices, resolve, reason, restore: TopHatStore.getState().app.storage };
                 const copies = choices.map(({ copy }) => copy);
                 TopHatDispatch(AppSlice.actions.setStorageState({ type: "conflict", copies, reason }));
-                if (stillDisagree) closeChoiceOnceCopiesAgree(stillDisagree);
+                onOffered?.();
             })
     );
     choosing = asked;
@@ -294,7 +294,11 @@ const offerChoice = (choices: Choice[], reason: ConflictReason, stillDisagree?: 
 };
 
 const askUserToChoose = async (choices: Choice[], stillDisagree?: () => Promise<boolean>): Promise<KeptCopy> =>
-    (await offerChoice(choices, "changed-separately", stillDisagree))!;
+    (await offerChoice(
+        choices,
+        "changed-separately",
+        stillDisagree && (() => void closeChoiceOnceCopiesAgree(stillDisagree))
+    ))!;
 
 const AGREEMENT_CHECK_MILLIS = 10 * 1000;
 
@@ -310,13 +314,26 @@ const closeChoiceOnceCopiesAgree = async (stillDisagree: () => Promise<boolean>)
     }
 };
 
+/** Two tabs can ask about the same link, and once one has made it, there is nothing left to answer in the other */
+const closeChoiceOnceLinkedElsewhere = (isLinked: () => boolean) => {
+    const open = choice;
+    const unsubscribe = subscribeToSyncs(() => {
+        const isOpen = choice === open && !frozenForRecovery;
+        if (isOpen && !isLinked()) return;
+
+        unsubscribe();
+        if (isOpen) settleChoice(null);
+    });
+};
+
 /**
  * Asks whether to keep the browser's data or what a remote being linked holds, before anything is changed.
- * Null if the user would rather not link it.
+ * Null if the user would rather not link it, or another tab links one first, which `isLinked` says.
  */
 export const askWhichToKeepWhenLinking = async (
     target: DefaultTarget,
-    { value, savedAt }: { value: ListDataState; savedAt: Date }
+    { value, savedAt }: { value: ListDataState; savedAt: Date },
+    isLinked: () => boolean
 ): Promise<"browser" | "remote" | null> => {
     const kept = await offerChoice(
         [
@@ -329,7 +346,8 @@ export const askWhichToKeepWhenLinking = async (
                 load: async () => value,
             },
         ],
-        "linking-remote"
+        "linking-remote",
+        () => closeChoiceOnceLinkedElsewhere(isLinked)
     );
     return kept && (kept.id as "browser" | "remote");
 };
@@ -436,12 +454,6 @@ export const loadRemoteValue = (value: ListDataState) => void loadValueFromStora
 
 export const removeRemoteSync = (sync: Sync<DefaultTarget>) => getStoreForRemoteChange().removeSync(sync);
 
-export const restoreRemoteSync = (sync: Sync<DefaultTarget>) => {
-    const store = getStoreForRemoteChange();
-    void store.save(getLiveValue());
-    return store.restoreSync(sync);
-};
-
 const getStoreForRemoteChange = () => {
     const problem = getRemoteChangeProblem();
     if (problem !== null) throw new Error(problem);
@@ -492,13 +504,14 @@ const loadValueFromStorage = (value: ListDataState) => {
 
 /**
  * Makes a change that every device works out for itself, such as rolling caches on to a new month. It is
- * left to be saved along with the user's next change, unless it is `worthSaving`: saved by itself, it would
- * make this copy of the data look changed, and be asked about against a real change on another device.
+ * left to be saved along with the user's next change. Saved by itself, it would make this copy of the data look
+ * changed, and be asked about against a real change on another device - so even a change that is `worthSaving`
+ * only is while no remote is linked.
  */
 export const applyUpkeep = (change: () => void, { worthSaving = false } = {}) => {
     const hadUserChanges = TopHatStore.getState().data !== dataWithoutUserChanges;
 
-    if (worthSaving) change();
+    if (worthSaving && getSyncs().every(isLocalSync)) change();
     else withoutSaving(change);
 
     if (!hadUserChanges) dataWithoutUserChanges = TopHatStore.getState().data;

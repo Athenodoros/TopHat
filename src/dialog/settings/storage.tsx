@@ -1,7 +1,7 @@
 import { CheckCircle, CloudOff, Warning } from "@mui/icons-material";
 import { Alert, Button, Card, CircularProgress, Typography } from "@mui/material";
 import { Box } from "@mui/system";
-import type { DropboxTarget, Sync, SyncStatus } from "personal-storage-wrapper";
+import type { SyncStatus } from "personal-storage-wrapper";
 import React, { useEffect, useRef, useState } from "react";
 import { PopupAlert, setPopupAlert } from "../../app/popups";
 import { updateAndReload } from "../../app/update";
@@ -16,17 +16,13 @@ import {
     DropboxLinkOutcome,
     findDropboxSync,
     linkDropboxAccount,
-    relinkDropbox,
     unlinkDropbox,
     useIsLinkingDropbox,
 } from "../../state/logic/storage/dropbox";
 import { moveLegacyDropboxLink } from "../../state/logic/storage/legacy/dropbox-link";
-import { hasMissedWrite } from "../../state/logic/storage/store";
 import { Greys, Intents } from "../../styles/colours";
 import DropboxLogo from "./dropbox.svg";
 import { SettingsDialogContents, SettingsDialogDivider, SettingsDialogPage } from "./shared";
-
-const UNDO_MILLIS = 30 * 1000;
 
 export const DialogStorageContents: React.FC = () => {
     const dropbox = findDropboxSync(useSyncs());
@@ -35,13 +31,6 @@ export const DialogStorageContents: React.FC = () => {
     const [changing, setChanging] = useState(false);
     const isLinking = useIsLinkingDropbox();
     const [problem, setProblem] = useState<Problem | null>(null);
-    const [removed, setRemoved] = useState<Sync<DropboxTarget> | null>(null);
-
-    useEffect(() => {
-        if (removed === null) return;
-        const timeout = setTimeout(() => setRemoved(null), UNDO_MILLIS);
-        return () => clearTimeout(timeout);
-    }, [removed]);
 
     const isOpen = useRef(false);
     useEffect(() => {
@@ -66,7 +55,6 @@ export const DialogStorageContents: React.FC = () => {
         if (outcome.type === "outdated") return showProblem(OUTDATED_PROBLEM);
         if (outcome.type !== "linked") return setPopupAlert(LINK_ALERTS[outcome.type]);
 
-        setRemoved(null);
         setPopupAlert(LINK_ALERTS[outcome.isInStep ? outcome.kept : "not-in-step"]);
     };
     const link = () => runChange(async () => showOutcome(await linkDropboxAccount()));
@@ -75,12 +63,7 @@ export const DialogStorageContents: React.FC = () => {
             const outcome = await moveLegacyDropboxLink();
             if (outcome.type !== "no-longer-needed") showOutcome(outcome);
         });
-    const unlink = () => runChange(async () => setRemoved(await unlinkDropbox()));
-    const undoUnlink = (sync: Sync<DropboxTarget>) =>
-        runChange(async () => {
-            await relinkDropbox(sync);
-            setRemoved(null);
-        });
+    const unlink = () => runChange(unlinkDropbox);
 
     return (
         <SettingsDialogPage title="Cloud Data Storage">
@@ -131,15 +114,6 @@ export const DialogStorageContents: React.FC = () => {
                             <Account {...dropbox.target.user} status={describeStatus(dropbox.status)} />
                             <RemoveButton key="dropbox" onRemove={unlink} />
                         </>
-                    ) : removed ? (
-                        <>
-                            <Account
-                                {...removed.target.user}
-                                status={hasMissedWrite(removed) ? REMOVED_BEHIND_STATUS : REMOVED_STATUS}
-                            />
-                            <Button onClick={() => undoUnlink(removed)}>Undo</Button>
-                            <LinkButton onClick={link} text="Link Account" />
-                        </>
                     ) : legacyLink ? (
                         <>
                             <Account {...legacyLink} status={LEGACY_LINK_STATUS} />
@@ -165,6 +139,7 @@ const OUTDATED_PROBLEM: Problem = {
 const LINK_ALERTS = {
     "sign-in-cancelled": { message: "Dropbox sign-in was cancelled, or the popup was blocked.", severity: "warning" },
     "declined-to-choose": { message: "Dropbox not linked. Nothing has been changed.", severity: "info" },
+    "linked-in-another-tab": { message: "Dropbox was linked in another tab.", severity: "info" },
     browser: { message: "Dropbox linked, and syncing.", severity: "success" },
     dropbox: { message: "Dropbox linked, and the data in it loaded.", severity: "success" },
     "not-in-step": { message: "Dropbox linked, but your data hasn't reached it yet.", severity: "warning" },
@@ -233,11 +208,6 @@ const FAILING = failing(DROPBOX_FAILING_MESSAGE);
 const UNREADABLE = failing(DROPBOX_UNREADABLE_MESSAGE);
 const LEGACY_LINK_STATUS = waiting(
     "Linked by an earlier version of TopHat. Nothing is backed up to this account until it is linked again here."
-);
-
-const REMOVED_STATUS = waiting("No longer syncing. Your data is still in this account, and in this browser.");
-const REMOVED_BEHIND_STATUS = waiting(
-    "No longer syncing. Your data is still in this browser, but the latest changes never reached this account."
 );
 
 const describeStatus = (status: SyncStatus): AccountStatus => {
