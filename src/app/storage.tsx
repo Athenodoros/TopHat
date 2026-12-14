@@ -1,14 +1,21 @@
 import styled from "@emotion/styled";
-import { CallSplit, HourglassEmpty, ReportProblem } from "@mui/icons-material";
+import { CallSplit, HourglassEmpty, ReportProblem, SystemUpdateAlt } from "@mui/icons-material";
 import { Button, Card, CircularProgress, Typography } from "@mui/material";
 import { DateTime } from "luxon";
 import React, { useCallback, useState } from "react";
 import { NonIdealState } from "../components/display/NonIdealState";
 import { assertNever } from "../shared/data";
-import { chooseStorageCopy } from "../state/logic/storage";
+import { chooseStorageCopy, declineStorageChoice } from "../state/logic/storage";
 import { deleteDatabase, downloadRescuedDatabaseContents } from "../state/logic/storage/rescue";
-import { StorageCopy, StorageCopySource, StorageState } from "../state/logic/storage/types";
+import {
+    ConflictReason,
+    REMOTE_NAMES,
+    StorageCopy,
+    StorageCopySource,
+    StorageState,
+} from "../state/logic/storage/types";
 import { Greys } from "../styles/colours";
+import { updateAndReload } from "./update";
 
 /**
  * Shown in place of the app when there is data in the browser which TopHat can't read: the
@@ -41,9 +48,8 @@ export const StorageErrorPage: React.FC<{ state: StorageState & { type: "unreada
                 subtitle={
                     <ContentsBox>
                         <Typography variant="body2">
-                            TopHat has found saved data in this browser, but can't open it - perhaps because it was
-                            written by a newer version of the app. Nothing has been changed or deleted, and nothing will
-                            be saved until it can be read again.
+                            TopHat has found saved data, but can't open it. Nothing has been changed or deleted, and
+                            nothing will be saved until it can be read again.
                         </Typography>
                         <Typography variant="body2" sx={ErrorSx}>
                             {deletionError ?? state.error}
@@ -70,6 +76,40 @@ export const StorageErrorPage: React.FC<{ state: StorageState & { type: "unreada
                                 ) : (
                                     "Delete Data and Restart"
                                 )}
+                            </Button>
+                        </ActionsBox>
+                    </ContentsBox>
+                }
+            />
+        </ContainerBox>
+    );
+};
+
+/**
+ * Shown in place of the app when a newer version has saved the data, usually on another device. The data
+ * is fine, so nothing here would delete it.
+ */
+export const StorageOutdatedPage: React.FC = () => {
+    const [updating, setUpdating] = useState(false);
+    const update = () => {
+        setUpdating(true);
+        updateAndReload();
+    };
+
+    return (
+        <ContainerBox>
+            <NonIdealState
+                icon={SystemUpdateAlt}
+                title="Update TopHat"
+                subtitle={
+                    <ContentsBox>
+                        <Typography variant="body2">
+                            Your data was last saved by a newer version of TopHat, in this browser or on another device.
+                            Nothing has been changed or deleted, and nothing will be saved here until TopHat is updated.
+                        </Typography>
+                        <ActionsBox>
+                            <Button variant="outlined" onClick={update} disabled={updating}>
+                                {updating ? <CircularProgress size={20} color="inherit" /> : "Update and Reload"}
                             </Button>
                         </ActionsBox>
                     </ContentsBox>
@@ -133,12 +173,7 @@ export const StorageConflictPage: React.FC<{ state: StorageState & { type: "conf
                 title="Choose Which Data to Keep"
                 subtitle={
                     <ConflictContentsBox>
-                        <Typography variant="body2">
-                            TopHat has found copies of your data that have changed separately, and can't tell which one
-                            to keep. Nothing will be saved until you choose. The copy you don't keep is replaced, except
-                            one saved by an earlier version of TopHat, which is kept in this browser for at least a
-                            fortnight.
-                        </Typography>
+                        <Typography variant="body2">{CONFLICT_EXPLANATIONS[state.reason]}</Typography>
                         <CopiesBox>
                             {state.copies.map((copy) => (
                                 <CopyCard key={copy.id} variant="outlined">
@@ -161,11 +196,25 @@ export const StorageConflictPage: React.FC<{ state: StorageState & { type: "conf
                                 </CopyCard>
                             ))}
                         </CopiesBox>
+                        {state.reason === "linking-remote" ? (
+                            <ActionsBox>
+                                <Button onClick={declineStorageChoice} disabled={choosing}>
+                                    Don't Link Now
+                                </Button>
+                            </ActionsBox>
+                        ) : undefined}
                     </ConflictContentsBox>
                 }
             />
         </ContainerBox>
     );
+};
+
+const CONFLICT_EXPLANATIONS: Record<ConflictReason, string> = {
+    "changed-separately":
+        "TopHat has found copies of your data that have changed separately, and can't tell which one to keep. Nothing will be saved until you choose. The copy you don't keep is replaced, except one saved by an earlier version of TopHat, which is kept in this browser for at least a fortnight.",
+    "linking-remote":
+        "This browser and your Dropbox account both hold data, and TopHat can only keep one of them in sync. Nothing is changed until you choose, and then the copy you don't keep is replaced. A backup left in Dropbox by an earlier version of TopHat (data.zip) always stays there.",
 };
 
 const getCopyTitle = (source: StorageCopySource) => {
@@ -180,7 +229,6 @@ const getCopyTitle = (source: StorageCopySource) => {
             return assertNever(source);
     }
 };
-const REMOTE_NAMES: Record<string, string> = { dropbox: "Dropbox", gdrive: "Google Drive" };
 
 const CopyDetails: React.FC<{ copy: StorageCopy }> = ({ copy: { savedAt, summary } }) => (
     <DetailsBox>
@@ -200,12 +248,12 @@ const CopyDetails: React.FC<{ copy: StorageCopy }> = ({ copy: { savedAt, summary
         ) : undefined}
         {summary.lastChanged ? (
             <Typography variant="body2" sx={DetailSx}>
-                Last changed {DateTime.fromISO(summary.lastChanged).toLocaleString(DateTime.DATETIME_MED)}
+                Last changed {DateTime.fromISO(summary.lastChanged).toLocaleString(DateTime.DATETIME_MED_WITH_SECONDS)}
             </Typography>
         ) : undefined}
         {savedAt ? (
             <Typography variant="body2" sx={DetailSx}>
-                Saved {DateTime.fromISO(savedAt).toLocaleString(DateTime.DATETIME_MED)}
+                Saved {DateTime.fromISO(savedAt).toLocaleString(DateTime.DATETIME_MED_WITH_SECONDS)}
             </Typography>
         ) : undefined}
     </DetailsBox>

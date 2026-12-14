@@ -47,12 +47,13 @@ const copy = (
     history: history.type === "none" ? history : { type: "known", movedOn: false, missedWrite: false, ...history },
 });
 
-/** A browser copy and one remote copy, with the app having loaded the browser's and changed nothing since */
+/** A browser copy and one remote copy, with the app having loaded the browser's. Any change since is the user's, unless a test says not. */
 const disagreement = (local: TargetCopy, remote: TargetCopy, options: Partial<Disagreement> = {}): Disagreement => ({
     local: { type: "known", copy: local },
     remotes: [remote],
     original: local.value,
     live: local.value,
+    liveHasUserChanges: true,
     withoutHistory: "timestamps",
     ...options,
 });
@@ -97,6 +98,16 @@ describe("Resolving copies that disagree", () => {
             disagreement(copy(Agreed), copy(RemoteEdit, { movedOn: true }), { live: withReference("LIVE") })
         );
         expect(resolution).toEqual({ type: "choose" });
+    });
+
+    test("takes the copy that won over changes that are only TopHat's own upkeep", () => {
+        const resolution = resolveCopies(
+            disagreement(copy(Agreed), copy(RemoteEdit, { movedOn: true }), {
+                live: withReference("UPKEEP"),
+                liveHasUserChanges: false,
+            })
+        );
+        expect(resolution).toEqual({ type: "keep", value: RemoteEdit });
     });
 
     test("never compares one clock's timestamps with the other's when there is history", () => {

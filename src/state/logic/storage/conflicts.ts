@@ -114,6 +114,8 @@ export interface Disagreement {
     original: ListDataState;
     /** The value the app holds now, which may include changes made since it loaded */
     live: ListDataState;
+    /** Whether the user has changed it since it loaded, rather than only TopHat's own upkeep */
+    liveHasUserChanges: boolean;
     /**
      * What to do where a target has no history. When the app starts, the timestamps are the best there
      * is. A remote with no history found any later has just been added, which the code adding it is
@@ -136,6 +138,7 @@ export const resolveCopies = ({
     remotes,
     original,
     live,
+    liveHasUserChanges,
     withoutHistory,
 }: Disagreement): Resolution => {
     if (maybeLocal.type === "unknown") return { type: "choose" };
@@ -149,7 +152,12 @@ export const resolveCopies = ({
     const newer = differing.filter((_, index) => verdicts[index] === "remote");
     if (newer.some((remote) => !isSameData(remote.value, newer[0].value))) return { type: "choose" };
 
-    return keepUnlessChangedSinceLoading(newer.length ? newer[0].value : local.value, original, live);
+    // The app may have been changed since it loaded, while the other copies were being read. Keeping the copy
+    // it loaded keeps those changes. Keeping another loses them, which is only for the user to decide - unless
+    // they are TopHat's own, which it makes again.
+    const winner = newer.length ? newer[0].value : local.value;
+    if (isSameData(winner, original)) return { type: "keep", value: live };
+    return liveHasUserChanges && !isSameData(live, original) ? { type: "choose" } : { type: "keep", value: winner };
 };
 
 const getVerdict = (
@@ -167,18 +175,6 @@ const getVerdict = (
     if (localChanged === remoteChanged) return "choose";
     return remoteChanged ? "remote" : "local";
 };
-
-/**
- * The app may have been changed since it loaded, while the other copies were being read. Keeping the
- * copy it loaded keeps those changes. Keeping another copy loses them, which is only for the user to
- * decide, unless there are none.
- */
-const keepUnlessChangedSinceLoading = (winner: ListDataState, original: ListDataState, live: ListDataState) =>
-    isSameData(winner, original)
-        ? ({ type: "keep", value: live } as const)
-        : isSameData(live, original)
-        ? ({ type: "keep", value: winner } as const)
-        : ({ type: "choose" } as const);
 
 /**
  * The copies to offer the user, without repeats. The one the app loaded is offered as the app holds it

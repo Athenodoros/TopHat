@@ -16,12 +16,22 @@ import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vit
 import { getInitialTutorialLists, toListDataState, type DataState, type ListDataState } from "../../data";
 import { getCurrentMonth, getCurrentMonthString, parseDate, SDate, TransactionHistory } from "../../shared/values";
 import {
+    bootTopHat,
+    closeOpenManagers,
+    loadTopHat,
+    moveClockForward,
+    getShownNotifications,
+    runChangeThrough,
+    startBootingTopHat,
+} from "./boot.testing";
+import {
     closeTestBroadcastChannels,
     deleteStore,
     installTestBroadcastChannel,
     readFromStore,
     readRawFromStore,
     STORE_ID,
+    SYNC_CONFIG_KEY,
     writeRawToStore,
     writeToStore,
 } from "./fixtures.testing";
@@ -59,18 +69,13 @@ import {
     sortLists,
     writeToLegacyDatabase,
 } from "./legacy/fixtures.testing";
-import { maybeSaveDataToDropbox } from "../dropbox";
 import { CURRENT_GENERATION } from "./migrations";
 import type { StorageState } from "./types";
 
-// A boot also kicks off currency and Dropbox syncs, neither of which is part of what is tested here.
-// A test can hold the currency sync up, to keep a boot that loads demo data from finishing.
-const currencySync = vi.hoisted(() => ({ hold: null as Promise<void> | null }));
-vi.mock("../currencies", () => ({ updateSyncedCurrencies: vi.fn(async () => currencySync.hold ?? undefined) }));
-vi.mock("../dropbox", () => ({
-    dealWithDropboxRedirect: vi.fn(),
-    maybeSaveDataToDropbox: vi.fn(async () => undefined),
-}));
+// A boot also syncs currencies and moves over an earlier version's Dropbox link, neither of which is part
+// of what is tested here: `dropbox.test.ts` covers Dropbox
+vi.mock("../currencies", () => ({ updateSyncedCurrencies: vi.fn(async () => undefined) }));
+vi.mock("./legacy/dropbox-link", () => ({ moveLegacyDropboxLink: vi.fn(async () => undefined) }));
 
 // Two boots in this file talk to each other the way two tabs would
 installTestBroadcastChannel();
@@ -80,62 +85,7 @@ afterAll(() => {
 
 // The app's module graph takes half a minute to load the first time, and a fraction of a second on
 // each boot after that. Do it here, at collection time, where the per-test timeout does not apply.
-await Promise.all([import("../.."), import("../../data"), import("../startup")]);
-
-/**
- * A fresh page load: a new module registry, and so a new store, manager and listeners. Resolves once
- * the modules are loaded, with the tab and a promise of its boot finishing, for tests that act mid-boot.
- */
-const startBootingTopHat = async (maybeDropboxCode?: string) => {
-    vi.resetModules();
-
-    const [{ TopHatStore, TopHatDispatch }, { DataSlice }, { initialiseAndGetDBConnection }] = await Promise.all([
-        import("../.."),
-        import("../../data"),
-        import("../startup"),
-    ]);
-
-    const booted = initialiseAndGetDBConnection(maybeDropboxCode);
-    void booted.then(keepManager);
-
-    const tab = {
-        dispatch: TopHatDispatch,
-        actions: DataSlice.actions,
-        data: () => TopHatStore.getState().data,
-        storage: () => TopHatStore.getState().app.storage,
-    };
-    return { tab, booted: booted.then(() => tab) };
-};
-
-const bootTopHat = async () => (await startBootingTopHat()).booted;
-
-/** The notifications the latest boot shows, from its own module registry, by key */
-const getShownNotifications = async () => {
-    const [{ TopHatStore }, { getNotifications }, { getSyncs }] = await Promise.all([
-        import("../.."),
-        import("../notifications"),
-        import("./index"),
-    ]);
-    const { app, data } = TopHatStore.getState();
-    const saved = data.notification.ids.map((id) => data.notification.entities[id]!);
-    const shown = getNotifications(saved, { storage: app.storage, syncs: getSyncs(), user: data.user.entities[0]! });
-    return Object.fromEntries(shown.map(({ key, display }) => [key, display]));
-};
-
-/**
- * Every boot leaves its manager open, the way an open tab would. Boot puts its manager on the window
- * for debugging, which is where it is found - before the end of boot too, so that one whose boot never
- * finished, waiting on a choice, say, is closed as well.
- */
-const closeOpenManagers = () => {
-    keepManager();
-    while (managers.length) managers.pop()!.close();
-};
-const managers: { close: () => void }[] = [];
-const keepManager = () => {
-    const manager = (window as { connection?: { manager?: { close: () => void } } }).connection?.manager;
-    if (manager && !managers.includes(manager)) managers.push(manager);
-};
+await loadTopHat();
 
 /** Redux state as sorted lists, so that it can be compared against either store or the fixtures */
 const asLists = (data: DataState) => sortLists(toListDataState(data));
@@ -148,22 +98,6 @@ const readSortedFromStore = async () => {
 
 /** Months between a fixture's hard-coded month and this one, which is how far caches roll forward */
 const getMonthsSince = (month: SDate) => getCurrentMonth().diff(parseDate(month), "months").months;
-
-// Captured before any test fakes it
-const realSetTimeout = setTimeout;
-
-/**
- * Showing that a change was not saved, sent to another tab or backed up takes a wait, since there is
- * nothing to wait for. This moves time on one `vi.waitFor` step, so that every timer the change set
- * goes off, then gives a write that did start a little real time to reach IndexedDB.
- */
-const runChangeThrough = async () => {
-    await vi.advanceTimersByTimeAsync(50);
-    await new Promise((resolve) => realSetTimeout(resolve, 25));
-};
-
-/** A manager only takes a value from another tab if it is newer than its own, so tabs that write move the clock */
-const moveClockForward = () => vi.setSystemTime(Date.now() + 1000);
 
 /** The version of the old database, or null if there is none, found without creating one */
 const getLegacyDatabaseVersion = async () => {
@@ -178,13 +112,41 @@ const readMigrationRecord = (): MigrationRecord | null => {
 
 const countRows = (data: object) => sum(Object.values(data).map(({ length }) => length));
 
-/** Where the library keeps a manager's list of targets, by default: under its own id */
-const SYNC_CONFIG_KEY = "personal-storage-manager-state-" + STORE_ID;
+/**
+ * A second row in the store's database, listed alongside the store in the saved list of targets,
+ * stands in for a remote target: the library reads, writes and timestamps it in the same way, with
+ * no network involved, and TopHat treats any target but its own row as somewhere else.
+ */
+const REMOTE_ID = "remote";
+
+/**
+ * The saved list of targets, with the history the library keeps for each: the target's own
+ * timestamp for the last value written there or read from there, and whether a save missed it
+ */
+const listBothTargets = (
+    ids = [STORE_ID, REMOTE_ID],
+    history: Record<string, { lastProcessedWriteTime?: Date; missedWrite?: boolean }> = {}
+) =>
+    localStorage.setItem(
+        SYNC_CONFIG_KEY,
+        JSON.stringify(
+            ids.map((id) => ({
+                type: "indexeddb",
+                config: JSON.stringify({ target: { id }, compressed: true, ...history[id] }),
+            }))
+        )
+    );
+
+/** What the library has saved about a target's history, in the list `listBothTargets` writes */
+const readTargetHistory = (id: string): { missedWrite?: boolean } =>
+    JSON.parse(localStorage.getItem(SYNC_CONFIG_KEY)!)
+        .map(({ config }: { config: string }) => JSON.parse(config))
+        .find(({ target }: { target: { id: string } }) => target.id === id);
 
 beforeEach(() => void vi.useFakeTimers(FAKE_TIMERS_BESIDE_INDEXEDDB));
 
-// Closing the managers a test booted, and then the channels, stops one test's tabs hearing the next's,
-// and deleting the store closes their connections to it.
+// A boot leaves its manager open, the way an open tab would. Closing the channels stops one test's
+// tabs hearing the next's, and deleting the store closes their connections to it.
 afterEach(async () => {
     // A save whose timer has not gone off never will, and a closed manager starts nothing more. One that
     // has may still be on its way, and must not reach the next test's store or post to a closed channel.
@@ -289,7 +251,10 @@ describe("Loading and saving", () => {
         expect(data().currency.entities[1]!.transactions.count).toBe(1);
 
         expect((await readFromStore())!.user[0].generation).toBe(5);
-        await vi.waitFor(async () => expect(await readSortedFromStore()).toEqual(asLists(data())));
+
+        // What the notifications work out on boot isn't saved by itself: see `applyUpkeep`
+        const user = [expect.objectContaining({ ...data().user.entities[0], debt: expect.any(Number) })];
+        await vi.waitFor(async () => expect(await readSortedFromStore()).toEqual({ ...asLists(data()), user }));
     });
 
     test("warns that nothing can be saved as soon as it boots, when IndexedDB can't be used", async () => {
@@ -364,7 +329,8 @@ describe("Loading and saving", () => {
     });
 
     test("shows an error page, rather than loading forever, when boot fails before storage is set up", async () => {
-        vi.doMock("./index", () => ({
+        vi.doMock("./index", async (importOriginal) => ({
+            ...(await importOriginal<typeof import("./index")>()),
             setupStorageAndLoadData: vi.fn(async () => {
                 throw new Error("Something broke");
             }),
@@ -389,12 +355,16 @@ describe("Data that can't be used", () => {
      * neither store changes even when the user tries to change something.
      */
     const expectRecoveryWithoutWrites = async (rescuedRows: number) => {
+        const state = await expectNothingWrittenAfterBoot();
+        expect(state).toEqual({ type: "unreadable", error: expect.any(String), rescuedRows });
+        return (state as { error: string }).error;
+    };
+
+    const expectNothingWrittenAfterBoot = async () => {
         const before = await readRawFromStore();
         const legacy = await readFromLegacyDatabase();
 
         const { data, dispatch, actions, storage } = await bootTopHat();
-
-        expect(storage()).toEqual({ type: "unreadable", error: expect.any(String), rescuedRows });
 
         // The app is in the same state it would start a new install in, but nothing is written
         expect(data().user.entities[0]!.tutorial).toBe(true);
@@ -404,7 +374,7 @@ describe("Data that can't be used", () => {
         expect(await readRawFromStore()).toEqual(before);
         expect(await readFromLegacyDatabase()).toEqual(legacy);
 
-        return (storage() as { error: string }).error;
+        return storage();
     };
 
     test("keeps a saved value that won't decode", async () => {
@@ -426,10 +396,10 @@ describe("Data that can't be used", () => {
         expect(await expectRecoveryWithoutWrites(countRows(getSavedData()) - 1)).toMatch(/no user/);
     });
 
-    test("keeps data saved by a newer version of the app", async () => {
+    test("keeps data saved by a newer version of the app, and asks the user to update", async () => {
         await writeToStore(getSavedData({ generation: CURRENT_GENERATION + 1 }));
 
-        expect(await expectRecoveryWithoutWrites(countRows(getSavedData()))).toMatch(/newer version/);
+        expect(await expectNothingWrittenAfterBoot()).toEqual({ type: "outdated" });
     });
 
     test("keeps an old database with no user in it, and copies nothing", async () => {
@@ -466,6 +436,37 @@ describe("Data that can't be used", () => {
             open.mockRestore();
         }
         expect(await readRawFromStore()).toEqual(saved);
+    });
+
+    test("doesn't mistake a store an older version of the library saved into, but can't open now, for a new install", async () => {
+        await writeToStore(getSavedData());
+        localStorage.setItem(
+            SYNC_CONFIG_KEY,
+            JSON.stringify([
+                {
+                    type: "indexeddb",
+                    config: JSON.stringify({
+                        target: { id: STORE_ID },
+                        compressed: true,
+                        lastSeenWriteTime: new Date(),
+                    }),
+                },
+            ])
+        );
+        localStorage.setItem(MIGRATION_RECORD_KEY, JSON.stringify({ migratedAt: new Date().toISOString(), boots: 0 }));
+
+        const open = vi.spyOn(indexedDB, "open").mockImplementation(() => {
+            throw new DOMException(
+                "The operation failed for reasons unrelated to the database itself.",
+                "UnknownError"
+            );
+        });
+        try {
+            const { storage } = await bootTopHat();
+            expect(storage()).toEqual({ type: "unreadable", error: expect.any(String), rescuedRows: 0 });
+        } finally {
+            open.mockRestore();
+        }
     });
 
     test("deletes both stores from the recovery screen, and then starts afresh", async () => {
@@ -519,7 +520,7 @@ describe("Other tabs", () => {
 
         moveClockForward();
         newer.dispatch(newer.actions.setUserGeneration(CURRENT_GENERATION + 1));
-        await vi.waitFor(() => expect(older.storage()).toMatchObject({ type: "unreadable" }));
+        await vi.waitFor(() => expect(older.storage()).toEqual({ type: "outdated" }));
         await vi.waitFor(async () => expect((await readFromStore())!.user[0].generation).toBe(CURRENT_GENERATION + 1));
 
         // The older tab neither loaded the newer data nor saves over it
@@ -530,23 +531,27 @@ describe("Other tabs", () => {
         expect(await readRawFromStore()).toEqual(saved);
     });
 
-    test("stops backing up to Dropbox when another tab saves data from a newer version of the app", async () => {
+    test("stops saving to a remote target when another tab saves data from a newer version of the app", async () => {
+        listBothTargets();
         await writeToStore(getSavedData());
+        await writeToStore(getSavedData(), REMOTE_ID);
 
         const older = await bootTopHat();
         const newer = await bootTopHat();
 
         moveClockForward();
         newer.dispatch(newer.actions.setUserGeneration(CURRENT_GENERATION + 1));
-        await vi.waitFor(() => expect(older.storage()).toMatchObject({ type: "unreadable" }));
-        await runChangeThrough();
+        await vi.waitFor(() => expect(older.storage()).toEqual({ type: "outdated" }));
+        await vi.waitFor(async () =>
+            expect((await readFromStore(REMOTE_ID))!.user[0].generation).toBe(CURRENT_GENERATION + 1)
+        );
+        const remote = await readRawFromStore(REMOTE_ID);
 
         // A change can still land after the freeze - a currency sync started at boot, say - and must
-        // not upload this tab's older data over the newer tab's backup
-        vi.mocked(maybeSaveDataToDropbox).mockClear();
+        // not save this tab's older data over the newer tab's
         older.dispatch(older.actions.updateTransactions([{ id: 1, changes: { reference: "TEA" } }]));
         await runChangeThrough();
-        expect(maybeSaveDataToDropbox).not.toHaveBeenCalled();
+        expect(await readRawFromStore(REMOTE_ID)).toEqual(remote);
     });
 
     test("migrates data saved by an older version of the app in another tab", async () => {
@@ -574,30 +579,6 @@ describe("Other tabs", () => {
          * versions of the app saving within moments of each other, the row still holds the same data,
          * and the next boot migrates it again.
          */
-    });
-
-    test("stays on the recovery screen when a newer version's data arrives before it has finished booting", async () => {
-        // A Dropbox redirect on a new install loads the demo data, and syncs currencies, before boot
-        // finishes, which leaves time for another tab to save in between
-        let release = () => undefined as void;
-        currencySync.hold = new Promise((resolve) => (release = resolve));
-        try {
-            const older = await startBootingTopHat("dropbox-code");
-            await vi.waitFor(async () => expect(await readFromStore()).not.toBeNull());
-
-            const newer = await bootTopHat();
-            moveClockForward();
-            newer.dispatch(newer.actions.setUserGeneration(CURRENT_GENERATION + 1));
-            await vi.waitFor(() => expect(older.tab.storage()).toMatchObject({ type: "unreadable" }));
-
-            // The rest of boot must not replace the recovery screen with what it found beforehand
-            release();
-            await older.booted;
-            expect(older.tab.storage()).toMatchObject({ type: "unreadable", error: expect.stringMatching(/newer/) });
-        } finally {
-            currencySync.hold = null;
-            release();
-        }
     });
 });
 
@@ -643,7 +624,7 @@ describe("Other tabs, while a boot is migrating", () => {
             // The open tab saves data from a newer version while the booting one waits on its migration
             moveClockForward();
             newer.dispatch(newer.actions.setUserGeneration(CURRENT_GENERATION + 1));
-            await vi.waitFor(() => expect(older.tab.storage()).toMatchObject({ type: "unreadable" }));
+            await vi.waitFor(() => expect(older.tab.storage()).toEqual({ type: "outdated" }));
 
             release();
             await older.booted;
@@ -851,37 +832,6 @@ const withReference = (reference: string): ListDataState => ({
 });
 
 describe("Copies in two targets that disagree", () => {
-    /**
-     * A second row in the store's database, listed alongside the store in the saved list of targets,
-     * stands in for a remote target: the library reads, writes and timestamps it in the same way, with
-     * no network involved, and TopHat treats any target but its own row as somewhere else.
-     */
-    const REMOTE_ID = "remote";
-
-    /**
-     * The saved list of targets, with the history the library keeps for each: the target's own
-     * timestamp for the last value written there or read from there, and whether a save missed it
-     */
-    const listBothTargets = (
-        ids = [STORE_ID, REMOTE_ID],
-        history: Record<string, { lastProcessedWriteTime?: Date; missedWrite?: boolean }> = {}
-    ) =>
-        localStorage.setItem(
-            SYNC_CONFIG_KEY,
-            JSON.stringify(
-                ids.map((id) => ({
-                    type: "indexeddb",
-                    config: JSON.stringify({ target: { id }, compressed: true, ...history[id] }),
-                }))
-            )
-        );
-
-    /** What the library has saved about a target's history, in the list `listBothTargets` writes */
-    const readTargetHistory = (id: string): { missedWrite?: boolean } =>
-        JSON.parse(localStorage.getItem(SYNC_CONFIG_KEY)!)
-            .map(({ config }: { config: string }) => JSON.parse(config))
-            .find(({ target }: { target: { id: string } }) => target.id === id);
-
     const readReference = async (id: string = STORE_ID) => (await readFromStore(id))!.transaction[0].reference;
 
     // When the two copies last agreed, by their own clocks. A copy saved at any other time has moved on.
@@ -924,8 +874,7 @@ describe("Copies in two targets that disagree", () => {
         ]);
         expect(copies.map(({ savedAt }) => savedAt)).toEqual([MOVED.toISOString(), MOVED.toISOString()]);
 
-        // Not even a change in the meantime is saved, sent to other tabs, or backed up
-        vi.mocked(maybeSaveDataToDropbox).mockClear();
+        // Not even a change in the meantime is saved, or sent to other tabs
         const announce = vi.spyOn(BroadcastChannel.prototype, "postMessage");
         try {
             dispatch(actions.updateUserPartial({ alphavantage: "CHANGED" }));
@@ -937,7 +886,6 @@ describe("Copies in two targets that disagree", () => {
         }
         expect(await readRawFromStore()).toEqual(before.local);
         expect(await readRawFromStore(REMOTE_ID)).toEqual(before.remote);
-        expect(maybeSaveDataToDropbox).not.toHaveBeenCalled();
 
         await chooseStorageCopy(copies[1].id);
 
@@ -979,9 +927,7 @@ describe("Copies in two targets that disagree", () => {
             const before = { local: await readRawFromStore(), remote: await readRawFromStore(REMOTE_ID) };
 
             const { dispatch, actions, storage } = await bootTopHat();
-            await vi.waitFor(() =>
-                expect(storage()).toMatchObject({ type: "unreadable", error: expect.stringMatching(/newer/) })
-            );
+            await vi.waitFor(() => expect(storage()).toEqual({ type: "outdated" }));
 
             dispatch(actions.updateUserPartial({ alphavantage: "CHANGED" }));
             await runChangeThrough();
@@ -1038,7 +984,6 @@ describe("A database the Dexie version of the app saved into after the copy", ()
     test("asks which to keep, and changes neither until the user chooses", async () => {
         await saveBoth();
         const before = await readRawFromStore();
-        vi.mocked(maybeSaveDataToDropbox).mockClear();
 
         const { tab, booted } = await startBootingTopHat();
         const { copies, chooseStorageCopy } = await getConflict(tab.storage);
@@ -1049,7 +994,6 @@ describe("A database the Dexie version of the app saved into after the copy", ()
         expect(await readRawFromStore()).toEqual(before);
         expect(await getLegacyDatabaseVersion()).not.toBe(LEGACY_LOCKED_VERSION);
         expect(await readFromLegacyDatabase()).toEqual(sortLists(getSavedData()));
-        expect(maybeSaveDataToDropbox).not.toHaveBeenCalled();
 
         // Kept, it is copied the way the first copy was: locked, read, saved and recorded
         await chooseStorageCopy(copies[1].id);
