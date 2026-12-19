@@ -182,6 +182,13 @@ const getVerdict = (
 };
 
 /**
+ * Whether the choices already offer what is on screen: the copy the app loaded, as it holds it now, or a copy the
+ * same as that. Where none does, it is to be offered by itself.
+ */
+export const offersLive = (choices: { value: ListDataState; isLive: boolean }[], live: ListDataState) =>
+    choices.some(({ value, isLive }) => isLive || isSameData(value, live));
+
+/**
  * The copies to offer the user, without repeats. The one the app loaded is offered as the app holds it
  * now, and marked `isLive`, so that choosing it keeps any changes made since - including while the
  * user was choosing.

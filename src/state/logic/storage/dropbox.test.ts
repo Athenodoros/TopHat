@@ -330,6 +330,41 @@ describe("Linking an account", () => {
         expect(readSavedTargetTypes()).toEqual(["indexeddb"]);
     });
 
+    test("offers what is on screen, against the account's data, from a browser that can't save", async () => {
+        dropbox.putValue(withReference("DROPBOX"));
+        const open = vi.spyOn(indexedDB, "open").mockImplementation(() => {
+            throw new DOMException("The operation is insecure.", "SecurityError");
+        });
+
+        try {
+            const tab = await bootTopHat();
+            tab.dispatch(tab.actions.updateUserPartial({ tutorial: false }));
+            tab.dispatch(
+                tab.actions.saveObject({
+                    type: "institution",
+                    working: { id: 1, name: "On Screen", colour: "#000000" },
+                })
+            );
+
+            const linked = (await getDropbox()).linkDropboxAccount();
+            await vi.waitFor(() => expect(tab.storage()).toMatchObject({ type: "conflict", reason: "linking-remote" }));
+            const { copies } = tab.storage() as StorageState & { type: "conflict" };
+            expect(copies.map(({ source }) => source)).toEqual([
+                { type: "open" },
+                { type: "remote", target: "dropbox" },
+            ]);
+
+            const { chooseStorageCopy } = await import("./index");
+            await chooseStorageCopy(copies.find(({ source }) => source.type === "open")!.id);
+            expect(await settle(linked)).toMatchObject({ type: "linked", kept: "browser" });
+            await vi.waitFor(() =>
+                expect(dropbox.readValue()!.institution.map(({ name }) => name)).toContain("On Screen")
+            );
+        } finally {
+            open.mockRestore();
+        }
+    });
+
     test("says the data hasn't reached the account, when Dropbox refuses the first upload", async () => {
         dropbox.missingScope.add("files/upload");
 

@@ -21,7 +21,15 @@ import {
     TimestampedValue,
 } from "personal-storage-wrapper";
 import type { ListDataState } from "../../data";
-import { Disagreement, getChoices, isSameData, resolveCopies, TargetCopy, TargetHistory } from "./conflicts";
+import {
+    Disagreement,
+    getChoices,
+    isSameData,
+    offersLive,
+    resolveCopies,
+    TargetCopy,
+    TargetHistory,
+} from "./conflicts";
 import { REMOTE_NAMES, StorageCopySource } from "./types";
 
 /** The manager's id, which names its broadcast channel and its list of targets, and the key of the row the data is saved under */
@@ -249,7 +257,7 @@ export const openStore = async (callbacks: StoreCallbacks): Promise<Store> => {
 
         // No target holds the copy the app loaded - something else saved to the browser's store, or it can't be
         // read - so what is on screen, with any edit made since, is offered by itself, unless a target holds that
-        if (!choices.some(({ isLive, value }) => isLive || isSameData(value, live)))
+        if (!offersLive(choices, live))
             choices.push({ source: { type: "open" }, timestamp: null, value: live, isLive: true });
 
         return callbacks.chooseCopy(choices, async () => {

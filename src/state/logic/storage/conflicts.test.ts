@@ -13,6 +13,7 @@ import {
     describeCopy,
     Disagreement,
     getChoices,
+    offersLive,
     holdsRealData,
     resolveCopies,
     TargetCopy,
@@ -174,6 +175,21 @@ describe("Offering copies to choose between", () => {
             { name: "browser", value: live, isLive: true },
             { name: "first", value: RemoteEdit, isLive: false },
         ]);
+    });
+
+    test("says whether what is on screen is offered already, by the copy the app loaded or one the same", () => {
+        const live = withReference("LIVE");
+        expect(offersLive([{ value: Agreed, isLive: true }], live)).toBe(true);
+        expect(
+            offersLive(
+                [
+                    { value: RemoteEdit, isLive: false },
+                    { value: live, isLive: false },
+                ],
+                live
+            )
+        ).toBe(true);
+        expect(offersLive([{ value: RemoteEdit, isLive: false }], live)).toBe(false);
     });
 });
 

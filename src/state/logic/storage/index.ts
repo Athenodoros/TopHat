@@ -223,13 +223,7 @@ const resolveUnlockedLegacyDatabase = async (): Promise<{ kept: ListDataState | 
     if (legacy !== null && holdsRealData(legacy)) {
         const kept = await askUserToChoose([
             {
-                // Where the browser can't save, nothing holds what is on screen but this page
-                copy: describeChoice(
-                    "browser",
-                    openedStore?.start.type === "unavailable" ? { type: "open" } : { type: "browser" },
-                    null,
-                    getLiveValue()
-                ),
+                copy: describeChoice("browser", { type: "browser" }, null, getLiveValue()),
                 load: async () => getLiveValue(),
             },
             {
