@@ -12,6 +12,7 @@ import "fake-indexeddb/auto";
 
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ListDataState } from "../../data";
+import { StubUserID } from "../../data/types";
 import { getCurrentMonthString, SDate } from "../../shared/values";
 import {
     bootTopHat,
@@ -434,6 +435,117 @@ describe("Changes made on another device", () => {
         await chooseStorageCopy(copies.find(({ source }) => source.type === "browser")!.id);
         expect(data().transaction.entities[1]!.reference).toBe("HERE");
         await vi.waitFor(() => expect(getReference(dropbox.readValue())).toBe("HERE"));
+    });
+
+    test("can be refused in favour of what is on screen, when the browser can't save", async () => {
+        const open = vi.spyOn(indexedDB, "open").mockImplementation(() => {
+            throw new DOMException("The operation is insecure.", "SecurityError");
+        });
+
+        try {
+            const { storage, dispatch, actions, data } = await bootTopHat();
+            await settle((await getDropbox()).linkDropboxAccount());
+            await runChangeThrough();
+
+            const there = dropbox.readValue()!;
+            dropbox.putValue({ ...there, user: [{ ...there.user[0]!, alphavantage: "OTHER" }] });
+            dispatch(actions.updateUserPartial({ alphavantage: "HERE" }));
+            await vi.waitFor(() => expect(storage()).toMatchObject({ type: "conflict" }));
+
+            // No store holds the copy the app loaded, so what is on screen is offered by itself
+            const { chooseStorageCopy } = await import("./index");
+            const copies = (storage() as StorageState & { type: "conflict" }).copies;
+            expect(copies.map(({ source }) => source)).toEqual([
+                { type: "remote", target: "dropbox" },
+                { type: "open" },
+            ]);
+
+            await chooseStorageCopy(copies.find(({ source }) => source.type === "open")!.id);
+            expect(data().user.entities[StubUserID]!.alphavantage).toBe("HERE");
+            await vi.waitFor(() => expect(dropbox.readValue()!.user[0]!.alphavantage).toBe("HERE"));
+        } finally {
+            open.mockRestore();
+        }
+    });
+});
+
+describe("A poll that can't read Dropbox, while another tab's save is taken from the browser's store", () => {
+    /** Another device saves to Dropbox, and another tab, whose message this one missed, to the browser's store */
+    const changeBoth = async () => {
+        moveClockForward();
+        dropbox.putValue(withReference("DEVICE"));
+        moveClockForward();
+        await writeToStore(withReference("OTHER-TAB"), undefined, new Date());
+    };
+    const pollWhile = async (failing: () => () => void) => {
+        const restore = failing();
+        document.dispatchEvent(new Event("visibilitychange"));
+        await runChangeThrough();
+        await vi.advanceTimersByTimeAsync(1000);
+        await runChangeThrough();
+        restore();
+        await vi.advanceTimersByTimeAsync(61 * 1000);
+        await runChangeThrough();
+    };
+
+    test("doesn't write over Dropbox's change when its download fails, and asks about it once read", async () => {
+        const { storage } = await bootAndLink(withReference("BROWSER"));
+        await runChangeThrough();
+        await changeBoth();
+
+        await pollWhile(() => {
+            dropbox.missingScope.add("files/download");
+            return () => dropbox.missingScope.delete("files/download");
+        });
+
+        expect(getReference(dropbox.readValue())).toBe("DEVICE");
+        expect(getReference(await readFromStore())).toBe("OTHER-TAB");
+        await vi.waitFor(() => expect(storage()).toMatchObject({ type: "conflict" }));
+    });
+
+    test("asks about Dropbox's change once it can be reached, rather than taking it over the other tab's", async () => {
+        const { storage } = await bootAndLink(withReference("BROWSER"));
+        await runChangeThrough();
+        await changeBoth();
+
+        await pollWhile(() => {
+            setOnline(false);
+            return () => setOnline(true);
+        });
+
+        expect(getReference(await readFromStore())).toBe("OTHER-TAB");
+        await vi.waitFor(() => expect(storage()).toMatchObject({ type: "conflict" }));
+        expect(getReference(dropbox.readValue())).toBe("DEVICE");
+    });
+});
+
+describe("Another tab, while Dropbox is slow", () => {
+    test("doesn't mistake its upload, landing late, for another device's change", async () => {
+        const first = await bootAndLink(withReference("BROWSER"));
+        moveClockForward();
+        const second = await bootTopHat();
+        await runChangeThrough();
+
+        // The first tab's upload stalls for longer than the library used to recognise its value for
+        const stalled = dropbox.hold("files/upload");
+        moveClockForward();
+        first.dispatch(first.actions.updateTransactions([{ id: 1, changes: { reference: "FIRST" } }]));
+        await settle(stalled.requested);
+        await vi.waitFor(() => expect(second.data().transaction.entities[1]!.reference).toBe("FIRST"));
+        await vi.advanceTimersByTimeAsync(30 * 1000);
+
+        moveClockForward();
+        second.dispatch(second.actions.updateTransactions([{ id: 1, changes: { reference: "SECOND" } }]));
+        await runChangeThrough();
+        stalled.release();
+
+        await vi.waitFor(() => expect(getReference(dropbox.readValue())).toBe("SECOND"));
+        await vi.advanceTimersByTimeAsync(2 * 60 * 1000);
+        expect(first.storage()).toEqual({ type: "loaded" });
+        expect(second.storage()).toEqual({ type: "loaded" });
+        expect(getReference(dropbox.readValue())).toBe("SECOND");
+        expect(getReference(await readFromStore())).toBe("SECOND");
+        expect(first.data().transaction.entities[1]!.reference).toBe("SECOND");
     });
 });
 

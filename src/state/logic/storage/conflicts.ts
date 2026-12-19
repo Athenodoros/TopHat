@@ -104,12 +104,16 @@ export type Resolution = { type: "keep"; value: ListDataState } | { type: "choos
 /** The most that the browser's clock and a remote's are assumed to differ by, when nothing else can decide */
 export const CLOCK_TOLERANCE_MILLIS = 60 * 1000;
 
-/** The browser's copy, which is unknown where it couldn't be read or has changed underneath the manager */
+/**
+ * The browser's copy: at startup what its store holds, and afterwards the app's value as last saved there. Unknown
+ * where it couldn't be read, or something else has saved there since.
+ */
 export type LocalCopy = { type: "known"; copy: TargetCopy } | { type: "unknown" };
 
 export interface Disagreement {
     local: LocalCopy;
-    remotes: TargetCopy[];
+    /** Every other copy: the remotes', and the browser's where it is unknown because something else saved there */
+    others: TargetCopy[];
     /** The value the app loaded, before the other copies were read */
     original: ListDataState;
     /** The value the app holds now, which may include changes made since it loaded */
@@ -135,7 +139,7 @@ export interface Disagreement {
  */
 export const resolveCopies = ({
     local: maybeLocal,
-    remotes,
+    others,
     original,
     live,
     liveHasUserChanges,
@@ -144,13 +148,14 @@ export const resolveCopies = ({
     if (maybeLocal.type === "unknown") return { type: "choose" };
     const local = maybeLocal.copy;
 
-    const differing = remotes.filter((remote) => !isSameData(remote.value, local.value));
-    const verdicts = differing.map((remote) => getVerdict(local, remote, withoutHistory));
+    const differing = others.filter((other) => !isSameData(other.value, local.value));
+    const verdicts = differing.map((other) => getVerdict(local, other, withoutHistory));
     if (verdicts.includes("choose")) return { type: "choose" };
 
-    // Every remote that has moved on has to agree on where to: one that hasn't is simply behind
+    // Every other copy that has moved on has to agree on where to: one that hasn't is simply behind. Once the browser's
+    // copy is known, the others are the remotes'.
     const newer = differing.filter((_, index) => verdicts[index] === "remote");
-    if (newer.some((remote) => !isSameData(remote.value, newer[0].value))) return { type: "choose" };
+    if (newer.some((other) => !isSameData(other.value, newer[0].value))) return { type: "choose" };
 
     // The app may have been changed since it loaded, while the other copies were being read. Keeping the copy
     // it loaded keeps those changes. Keeping another loses them, which is only for the user to decide - unless

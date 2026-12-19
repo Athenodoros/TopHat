@@ -214,13 +214,15 @@ const CONFLICT_EXPLANATIONS: Record<ConflictReason, string> = {
     "changed-separately":
         "TopHat has found copies of your data that have changed separately, and can't tell which one to keep. Nothing will be saved until you choose. The copy you don't keep is replaced, except one saved by an earlier version of TopHat, which is kept in this browser for at least a fortnight.",
     "linking-remote":
-        "This browser and your Dropbox account both hold data, and TopHat can only keep one of them in sync. Nothing is changed until you choose, and then the copy you don't keep is replaced. A backup left in Dropbox by an earlier version of TopHat (data.zip) always stays there.",
+        "TopHat here and your Dropbox account both hold data, and TopHat can only keep one of them in sync. Nothing is changed until you choose, and then the copy you don't keep is replaced. A backup left in Dropbox by an earlier version of TopHat (data.zip) always stays there.",
 };
 
 const getCopyTitle = (source: StorageCopySource) => {
     switch (source.type) {
         case "browser":
             return "This Browser";
+        case "open":
+            return "Open on This Page";
         case "remote":
             return REMOTE_NAMES[source.target] ?? "Copy in " + source.target;
         case "legacy":

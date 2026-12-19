@@ -33,8 +33,10 @@ export interface StorageCopy {
 }
 
 export type StorageCopySource =
-    /** The browser's own store, as the app holds it now */
+    /** What the browser's own store holds - offered as the app holds it now, where that is the copy the app loaded */
     | { type: "browser" }
+    /** What the app holds now, where no store holds the copy it loaded: something else saved there, or it can't save */
+    | { type: "open" }
     /** A target other than the browser's store, by its type in the storage library */
     | { type: "remote"; target: string }
     /** The database a Dexie version of the app saved into, since this one copied out of it */

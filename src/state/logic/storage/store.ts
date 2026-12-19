@@ -47,16 +47,19 @@ export class RemoteReadError extends Error {}
 const POLL_SECONDS = 60;
 
 /** A copy offered to the user when the targets disagree */
-export interface StoreCopy {
+export type StoreCopy = {
     source: Exclude<StorageCopySource, { type: "legacy" }>;
     /** When it was saved where it is kept, by that target's own clock */
     timestamp: Date | null;
     value: ListDataState;
-    /** Whether this is the value the app holds, which choosing it keeps as the app holds it then */
-    isLive: boolean;
-    /** What its target holds now, since something else may have written there - or `value`, if that can't be read */
-    readAgain: () => Promise<ListDataState>;
-}
+} & (
+    | /** The value the app holds, which choosing it keeps as the app holds it then */ { isLive: true }
+    | {
+          isLive: false;
+          /** What its target holds now, since something else may have written there - or `value`, if that can't be read */
+          readAgain: () => Promise<ListDataState>;
+      }
+);
 
 export interface StoreCallbacks {
     /** Only called when the store is empty. Anything it throws is thrown by `openStore`, with nothing written. */
@@ -216,25 +219,24 @@ export const openStore = async (callbacks: StoreCallbacks): Promise<Store> => {
     async function resolveConflict(
         original: ListDataState,
         local: HeldValue | null,
-        remotes: HeldValue[],
+        /** Every other copy: the remotes, and the browser's if something else saved there since the app loaded */
+        others: HeldValue[],
         withoutHistory: Disagreement["withoutHistory"]
     ): Promise<ListDataState> {
-        const readAgain = (held: HeldValue) => () => readHeldValueAgain(held, callbacks.validate);
-        const remoteCopies = remotes.map((held) => ({
+        const describe = (held: HeldValue) => ({
             ...toCopy(held),
-            source: { type: "remote", target: held.sync.target.type } as const,
-            readAgain: readAgain(held),
-        }));
-        const localCopy = local && {
-            ...toCopy(local),
-            source: { type: "browser" } as const,
-            readAgain: readAgain(local),
-        };
+            source: isLocalSync(held.sync)
+                ? ({ type: "browser" } as const)
+                : ({ type: "remote", target: held.sync.target.type } as const),
+            readAgain: () => readHeldValueAgain(held, callbacks.validate),
+        });
+        const otherCopies = others.map(describe);
+        const localCopy = local && describe(local);
         const live = callbacks.getLiveValue();
 
         const resolution = resolveCopies({
             local: localCopy ? { type: "known", copy: localCopy } : { type: "unknown" },
-            remotes: remoteCopies,
+            others: otherCopies,
             original,
             live,
             liveHasUserChanges: callbacks.hasUserChanges(),
@@ -242,8 +244,15 @@ export const openStore = async (callbacks: StoreCallbacks): Promise<Store> => {
         });
         if (resolution.type === "keep") return resolution.value;
 
-        const copies = localCopy ? [localCopy, ...remoteCopies] : remoteCopies;
-        return callbacks.chooseCopy(getChoices(copies, original, live), async () => {
+        const copies = localCopy ? [localCopy, ...otherCopies] : otherCopies;
+        const choices: StoreCopy[] = getChoices(copies, original, live);
+
+        // No target holds the copy the app loaded - something else saved to the browser's store, or it can't be
+        // read - so what is on screen, with any edit made since, is offered by itself, unless a target holds that
+        if (!choices.some(({ isLive, value }) => isLive || isSameData(value, live)))
+            choices.push({ source: { type: "open" }, timestamp: null, value: live, isLive: true });
+
+        return callbacks.chooseCopy(choices, async () => {
             const held = await Promise.all(copies.map((copy) => copy.readAgain()));
             return held.some((value) => !isSameData(value, manager.getValue()));
         });

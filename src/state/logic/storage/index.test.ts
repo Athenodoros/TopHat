@@ -75,7 +75,7 @@ import type { StorageState } from "./types";
 // A boot also syncs currencies and moves over an earlier version's Dropbox link, neither of which is part
 // of what is tested here: `dropbox.test.ts` covers Dropbox
 vi.mock("../currencies", () => ({ updateSyncedCurrencies: vi.fn(async () => undefined) }));
-vi.mock("./legacy/dropbox-link", () => ({ moveLegacyDropboxLink: vi.fn(async () => undefined) }));
+vi.mock("./legacy/dropbox-link", () => ({ moveLegacyDropboxLinkOnBoot: vi.fn(async () => undefined) }));
 
 // Two boots in this file talk to each other the way two tabs would
 installTestBroadcastChannel();
@@ -911,6 +911,34 @@ describe("Copies in two targets that disagree", () => {
         await vi.waitFor(async () => expect((await readFromStore(REMOTE_ID))!.user[0].alphavantage).toBe("CHANGED"));
         expect(await readReference(REMOTE_ID)).toBe("LOCAL");
         expect((await readFromStore())!.user[0].alphavantage).toBe("CHANGED");
+    });
+
+    test("offers what is on screen, when something else has saved to the browser's copy as well", async () => {
+        await saveCopies({ reference: "AGREED", moved: false }, { reference: "AGREED", moved: false });
+        const { data, dispatch, actions, storage } = await bootTopHat();
+
+        // Another tab's save that this one never heard of, while another device saved to the other copy
+        const later = new Date(Date.now() + 1000);
+        await writeToStore(withReference("OTHER-TAB"), STORE_ID, later);
+        await writeToStore(withReference("REMOTE"), REMOTE_ID, later);
+
+        dispatch(actions.updateUserPartial({ alphavantage: "ON-SCREEN" }));
+        const { copies, chooseStorageCopy } = await getConflict(storage);
+
+        expect(copies.map(({ source }) => source)).toEqual([
+            { type: "browser" },
+            { type: "remote", target: "indexeddb" },
+            { type: "open" },
+        ]);
+
+        await chooseStorageCopy(copies[2].id);
+
+        expect(storage()).toEqual({ type: "loaded" });
+        expect(data().user.entities[0]!.alphavantage).toBe("ON-SCREEN");
+        for (const id of [STORE_ID, REMOTE_ID])
+            await vi.waitFor(async () => expect((await readFromStore(id))!.user[0].alphavantage).toBe("ON-SCREEN"));
+        expect(await readReference()).toBe("AGREED");
+        expect(await readReference(REMOTE_ID)).toBe("AGREED");
     });
 
     // Targets are read in the order they are listed. Read first, the newer copy is refused before the

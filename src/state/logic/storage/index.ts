@@ -91,11 +91,11 @@ export const setupStorageAndLoadData = async (
             hasUserChanges: () => TopHatStore.getState().data !== dataWithoutUserChanges,
             chooseCopy: async (copies, stillDisagree) => {
                 const choices = copies.map(
-                    ({ source, timestamp, value, isLive, readAgain }, index): Choice => ({
-                        copy: describeChoice("copy-" + index, source, timestamp, value),
+                    (copy, index): Choice => ({
+                        copy: describeChoice("copy-" + index, copy.source, copy.timestamp, copy.value),
                         // The library takes on exactly the value returned, so the app's own copy is taken
                         // as it is when chosen, with anything that changed while the user was choosing
-                        load: async () => (isLive ? getLiveValue() : readAgain()),
+                        load: async () => (copy.isLive ? getLiveValue() : copy.readAgain()),
                     })
                 );
                 return (await askUserToChoose(choices, stillDisagree)).value;
@@ -223,7 +223,13 @@ const resolveUnlockedLegacyDatabase = async (): Promise<{ kept: ListDataState | 
     if (legacy !== null && holdsRealData(legacy)) {
         const kept = await askUserToChoose([
             {
-                copy: describeChoice("browser", { type: "browser" }, null, getLiveValue()),
+                // Where the browser can't save, nothing holds what is on screen but this page
+                copy: describeChoice(
+                    "browser",
+                    openedStore?.start.type === "unavailable" ? { type: "open" } : { type: "browser" },
+                    null,
+                    getLiveValue()
+                ),
                 load: async () => getLiveValue(),
             },
             {
@@ -338,7 +344,13 @@ export const askWhichToKeepWhenLinking = async (
     const kept = await offerChoice(
         [
             {
-                copy: describeChoice("browser", { type: "browser" }, null, getLiveValue()),
+                // Where the browser can't save, nothing holds what is on screen but this page
+                copy: describeChoice(
+                    "browser",
+                    openedStore?.start.type === "unavailable" ? { type: "open" } : { type: "browser" },
+                    null,
+                    getLiveValue()
+                ),
                 load: async () => getLiveValue(),
             },
             {

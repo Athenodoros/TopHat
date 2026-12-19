@@ -20,7 +20,7 @@
         "lodash-es": "^4.17.21",
         "luxon": "^3.2.1",
         "papaparse": "^5.3.1",
-        "personal-storage-wrapper": "Athenodoros/personal-storage-wrapper#97aa50e413844acc27127b8a4dd4a5c08f1237e1",
+        "personal-storage-wrapper": "Athenodoros/personal-storage-wrapper#5c7b8af9b3be34cde626771a3fecc40dfebfed1c",
         "prettier": "^2.8.4",
         "react": "^18.2.0",
         "react-beautiful-dnd": "^13.1.1",

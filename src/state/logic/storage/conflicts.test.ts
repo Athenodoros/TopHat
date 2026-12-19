@@ -50,7 +50,7 @@ const copy = (
 /** A browser copy and one remote copy, with the app having loaded the browser's. Any change since is the user's, unless a test says not. */
 const disagreement = (local: TargetCopy, remote: TargetCopy, options: Partial<Disagreement> = {}): Disagreement => ({
     local: { type: "known", copy: local },
-    remotes: [remote],
+    others: [remote],
     original: local.value,
     live: local.value,
     liveHasUserChanges: true,
