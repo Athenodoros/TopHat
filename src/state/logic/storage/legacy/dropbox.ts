@@ -4,10 +4,10 @@
  * is read, and never changed or deleted.
  */
 
-import JSZip from "jszip";
+import { strFromU8 } from "fflate";
 import { DropboxTarget, ErrorResult } from "personal-storage-wrapper";
 import { ListDataState, toListDataState } from "../../../data";
-import { parseDataJSON } from "../../import";
+import { parseDataJSON, unzipZipFile } from "../../import";
 
 export const LEGACY_DROPBOX_PATH = "/data.zip";
 
@@ -26,11 +26,13 @@ export const readLegacyDropboxBackup = async (target: DropboxTarget): Promise<Le
     if (file.value === null) return { type: "missing" };
 
     try {
-        const json = (await JSZip.loadAsync(file.value.buffer)).file(LEGACY_DROPBOX_FILE);
-        if (json === null) return { type: "missing" };
+        const json = unzipZipFile(new Uint8Array(file.value.buffer), (name) => name === LEGACY_DROPBOX_FILE)[
+            LEGACY_DROPBOX_FILE
+        ];
+        if (json === undefined) return { type: "missing" };
 
         // A list added since the backup was written loads as empty, as from the store
-        const value = toListDataState(parseDataJSON(await json.async("string")));
+        const value = toListDataState(parseDataJSON(strFromU8(json)));
         return { type: "backup", value, savedAt: file.value.timestamp };
     } catch (error) {
         return { type: "unusable", message: (error instanceof Error && error.message) || String(error) };

@@ -3,17 +3,17 @@
  * writing files - answered in-process through `fetch`, with the sign-in popup stood in for by a
  * `window.open` whose popup comes straight back with a code once it is sent to Dropbox.
  *
- * Files are kept as the bytes Dropbox would hold, and written and read here with Node's gzip and the
- * zip library the old backup used, rather than the storage library, so that tests describe what is
- * really left in someone's account. Like Dropbox, each write is given a revision whose first 13 hex
+ * Files are kept as the bytes Dropbox would hold, and written and read here with Node's gzip, and the
+ * old backup with `zip.testing.ts`, rather than the app's storage and ZIP libraries, so that tests
+ * describe what is really left in someone's account. Like Dropbox, each write is given a revision whose first 13 hex
  * digits are the time of the write in microseconds, within the second `server_modified` gives.
  */
 
-import JSZip from "jszip";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { vi } from "vitest";
 import type { ListDataState } from "../../data";
 import { DataKeys } from "../../data/types";
+import { writeZip } from "../zip.testing";
 
 export const DROPBOX_FILE = "/data.json.gz";
 export const LEGACY_DROPBOX_FILE = "/data.zip";
@@ -115,10 +115,8 @@ class FakeDropbox {
     }
 
     /** The backup earlier versions wrote: the store as the entity adapters kept it, as `data.json` in a zip */
-    async putLegacyBackup(value: ListDataState) {
-        const zip = new JSZip();
-        zip.file("data.json", JSON.stringify(toStoredState(value)));
-        this.put(LEGACY_DROPBOX_FILE, await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" }));
+    putLegacyBackup(value: ListDataState) {
+        this.put(LEGACY_DROPBOX_FILE, writeZip({ "data.json": JSON.stringify(toStoredState(value)) }));
     }
 
     /**

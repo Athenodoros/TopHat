@@ -1,7 +1,7 @@
 import styled from "@emotion/styled";
 import { Button, CircularProgress, TextField, Typography } from "@mui/material";
 import { Box } from "@mui/system";
-import JSZip from "jszip";
+import { strToU8, zipSync } from "fflate";
 import { toPairs } from "lodash";
 import Papa from "papaparse";
 import React, { useCallback, useState } from "react";
@@ -64,17 +64,17 @@ const createJSONDownload = () => createAndDownloadFile("TopHat Data.json", JSON.
 const createCSVDownload = () => {
     const state = TopHatStore.getState().data;
 
-    const zip = new JSZip();
-    DataKeys.filter((key) => key !== "patches").forEach((key) => {
-        zip.file(
-            `${key}.csv`,
+    const files = DataKeys.filter((key) => key !== "patches").map((key) => [
+        `${key}.csv`,
+        strToU8(
             key === "user"
                 ? Papa.unparse(toPairs(state[key]))
                 : Papa.unparse(state[key].ids.map((id) => state[key].entities[id]!))
-        );
-    });
+        ),
+    ]);
 
-    zip.generateAsync({ type: "blob" }).then((blob) => createAndDownloadFile("TopHat Data.zip", blob));
+    const zip = new Uint8Array(zipSync(Object.fromEntries(files))); // A copy, over an ArrayBuffer as Blob needs
+    createAndDownloadFile("TopHat Data.zip", new Blob([zip]));
 };
 
 export const DialogImportContents: React.FC = () => {

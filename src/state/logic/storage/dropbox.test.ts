@@ -240,7 +240,7 @@ describe("Linking an account", () => {
         test.each(["browser", "remote"] as const)(
             "asks about an earlier version's backup, and keeps the %s copy",
             async (type) => {
-                await dropbox.putLegacyBackup(withReference("LEGACY"));
+                dropbox.putLegacyBackup(withReference("LEGACY"));
                 const backup = dropbox.files.get(LEGACY_DROPBOX_FILE);
                 const { linked, choice, expectNothingChanged } = await startLinking();
                 await expectNothingChanged();
@@ -271,7 +271,7 @@ describe("Linking an account", () => {
     });
 
     test("takes the backup an earlier version left, when the account has nothing newer, and leaves it there", async () => {
-        await dropbox.putLegacyBackup(withReference("LEGACY"));
+        dropbox.putLegacyBackup(withReference("LEGACY"));
         const backup = dropbox.files.get(LEGACY_DROPBOX_FILE);
 
         const { outcome, data } = await bootAndLink(null);
@@ -283,7 +283,7 @@ describe("Linking an account", () => {
     });
 
     test("prefers the file it syncs to over a stale backup from an earlier version", async () => {
-        await dropbox.putLegacyBackup(withReference("STALE"));
+        dropbox.putLegacyBackup(withReference("STALE"));
         dropbox.putValue(withReference("CURRENT"));
 
         const { outcome, data } = await bootAndLink(null);
@@ -876,7 +876,7 @@ describe("The link an earlier version made", () => {
     });
 
     test("is removed, and the user asked to link the account again, when Dropbox no longer accepts it", async () => {
-        await dropbox.putLegacyBackup(withReference("LAST BACKUP"));
+        dropbox.putLegacyBackup(withReference("LAST BACKUP"));
         await writeToStore({ ...withReference("BROWSER"), user: [{ ...getSavedData().user[0], dropbox: LegacyLink }] });
         dropbox.refreshTokens.clear();
 
@@ -971,7 +971,7 @@ describe("The link an earlier version made", () => {
     test.each(["files/get_metadata", "files/upload"])(
         "isn't lost when the page is closed while it is being moved, waiting on %s",
         async (route) => {
-            await dropbox.putLegacyBackup(withReference("BACKUP"));
+            dropbox.putLegacyBackup(withReference("BACKUP"));
             await writeToStore({
                 ...withReference("BROWSER"),
                 user: [{ ...getSavedData().user[0], dropbox: LegacyLink }],

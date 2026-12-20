@@ -1,4 +1,4 @@
-import JSZip from "jszip";
+import { strFromU8, unzipSync } from "fflate";
 import { batch } from "react-redux";
 import { TopHatDispatch, TopHatStore } from "../../state";
 import { AppSlice, JSONImportStatus } from "../../state/app";
@@ -25,9 +25,14 @@ export const readDataFile = async (file: File): Promise<DataState> => {
 
     if (!name.endsWith(".zip")) throw new Error("Choose a TopHat JSON export, or a ZIP containing one.");
 
-    const zip = await JSZip.loadAsync(await file.arrayBuffer());
-    // macOS adds resource-fork copies of each file under __MACOSX/ when zipping
-    const files = zip.file(/\.json$/i).filter((entry) => !entry.name.startsWith("__MACOSX/"));
+    const files = Object.values(
+        unzipZipFile(
+            new Uint8Array(await file.arrayBuffer()),
+            (name) =>
+                // macOS adds resource-fork copies of each file under __MACOSX/ when zipping
+                /\.json$/i.test(name) && !name.startsWith("__MACOSX/")
+        )
+    );
 
     if (files.length === 0)
         throw new Error(
@@ -36,7 +41,16 @@ export const readDataFile = async (file: File): Promise<DataState> => {
     if (files.length > 1)
         throw new Error("This ZIP contains more than one JSON file, so TopHat can't tell which to use.");
 
-    return parseDataJSON(await files[0].async("string"));
+    return parseDataJSON(strFromU8(files[0]));
+};
+
+/** Unzip only the entries whose names pass `include`, refusing a file that isn't a ZIP TopHat can read */
+export const unzipZipFile = (zip: Uint8Array, include: (name: string) => boolean) => {
+    try {
+        return unzipSync(zip, { filter: ({ name }) => include(name) });
+    } catch {
+        throw new Error("This ZIP is damaged, or compressed in a way TopHat can't read.");
+    }
 };
 
 export const parseDataJSON = (contents: string): DataState => {
