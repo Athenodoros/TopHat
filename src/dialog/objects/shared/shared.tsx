@@ -7,8 +7,6 @@ import { withSuppressEvent } from "../../../shared/events";
 import { useAllObjects } from "../../../state/data/hooks";
 import { BasicObjectName, BasicObjectType } from "../../../state/data/types";
 import { ID } from "../../../state/shared/values";
-export { ObjectEditContainer } from "./edit";
-export { getUpdateFunctions } from "./update";
 
 export interface DialogObjectSelectorProps<Name extends BasicObjectName> {
     type: Name;
