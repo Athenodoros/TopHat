@@ -2,14 +2,13 @@ import styled from "@emotion/styled";
 import { Button, CircularProgress, TextField, Typography } from "@mui/material";
 import { Box } from "@mui/system";
 import { strToU8, zipSync } from "fflate";
-import { toPairs } from "lodash";
-import Papa from "papaparse";
+import { mapValues } from "lodash";
 import React, { useCallback, useState } from "react";
 import { setPopupAlert } from "../../app/popups";
 import { createAndDownloadFile } from "../../shared/data";
 import { handleTextFieldChange } from "../../shared/events";
 import { TopHatStore } from "../../state";
-import { DataKeys } from "../../state/data/types";
+import { getCSVExportFiles } from "../../state/logic/export";
 import { importData, readDataFile } from "../../state/logic/import";
 import { restartDemo, wipeAllData } from "../../state/logic/startup";
 import { useSyncs } from "../../state/logic/storage";
@@ -62,18 +61,8 @@ export const DialogExportContents: React.FC = () => {
 
 const createJSONDownload = () => createAndDownloadFile("TopHat Data.json", JSON.stringify(TopHatStore.getState().data));
 const createCSVDownload = () => {
-    const state = TopHatStore.getState().data;
-
-    const files = DataKeys.filter((key) => key !== "patches").map((key) => [
-        `${key}.csv`,
-        strToU8(
-            key === "user"
-                ? Papa.unparse(toPairs(state[key]))
-                : Papa.unparse(state[key].ids.map((id) => state[key].entities[id]!))
-        ),
-    ]);
-
-    const zip = new Uint8Array(zipSync(Object.fromEntries(files))); // A copy, over an ArrayBuffer as Blob needs
+    const files = mapValues(getCSVExportFiles(TopHatStore.getState().data), (csv) => strToU8(csv));
+    const zip = new Uint8Array(zipSync(files)); // A copy, over an ArrayBuffer as Blob needs
     createAndDownloadFile("TopHat Data.zip", new Blob([zip]));
 };
 
