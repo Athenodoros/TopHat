@@ -103,6 +103,37 @@ test("Only copies the transactions an edit changes", () => {
     expect(before.ids.filter((other) => other !== id && after.entities[other] !== before.entities[other])).toEqual([]);
 });
 
+test("Drops changes more than thirty days old from the undo history as it adds one, never as a value loads, and can still undo the rest", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+        TopHatDispatch(DataSlice.actions.setUpDemo(DemoData));
+        const id = TopHatStore.getState().data.transaction.ids[0];
+        const editSummaryOn = (date: string, summary: string) => {
+            vi.setSystemTime(new Date(date));
+            TopHatDispatch(DataSlice.actions.updateTransactions([{ id, changes: { summary } }]));
+            return TopHatStore.getState().data.patches.ids[0] as string;
+        };
+
+        const first = editSummaryOn("2026-01-01T12:00:00Z", "First");
+        const second = editSummaryOn("2026-01-21T12:00:00Z", "Second");
+
+        // Forty days after the first change, a value loaded from storage is kept as it was stored
+        vi.setSystemTime(new Date("2026-02-10T12:00:00Z"));
+        const stored = toListDataState(TopHatStore.getState().data);
+        TopHatDispatch(DataSlice.actions.setFromStorage(stored));
+        expect(toListDataState(TopHatStore.getState().data)).toEqual(stored);
+
+        // The next change drops the first, the only one more than thirty days old
+        const third = editSummaryOn("2026-02-10T12:00:00Z", "Third");
+        expect(TopHatStore.getState().data.patches.ids).toEqual([third, second]);
+
+        TopHatDispatch(DataSlice.actions.rewindToPatch(second));
+        expect(TopHatStore.getState().data.transaction.entities[id]!.summary).toBe("First");
+    } finally {
+        vi.useRealTimers();
+    }
+});
+
 /** The demo data, with its transactions replaced by `count` copies of its first one */
 const getDemoWithTransactions = (count: number): DataState => {
     TopHatDispatch(DataSlice.actions.setUpDemo(DemoData));

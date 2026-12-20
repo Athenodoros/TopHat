@@ -807,14 +807,9 @@ describe("Copying the database the Dexie version of the app saved into", () => {
         expect(currency.localCredits).toEqual(rolled(OldCurrency.transactions.localCredits));
         expect(currency.localDebits).toEqual(rolled(OldCurrency.transactions.localDebits));
 
-        /*
-         * KNOWN BUG - patches are meant to be pruned once they are thirty days old, but the check
-         * compares `diffNow` against a positive number of days, which only ever catches dates in
-         * the future. Nothing is pruned, and the history grows for as long as the app is used.
-         * Swap these two lines when that is fixed.
-         */
-        expect(data().patches.entities[OldPatch.id]).toEqual(OldPatch);
-        // expect(data().patches.entities[OldPatch.id]).toBeUndefined();
+        // Rolling the caches on to this month adds a change to the undo history, which drops this one as more
+        // than thirty days old
+        expect(data().patches.entities[OldPatch.id]).toBeUndefined();
     });
 });
 
