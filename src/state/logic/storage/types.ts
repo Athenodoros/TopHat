@@ -10,10 +10,17 @@ export type StorageState =
     | { type: "unavailable"; error: string }
     /** Data is in the browser but couldn't be read, so it must not be written over */
     | { type: "unreadable"; error: string; rescuedRows: number }
+    /** A newer version of the app saved the data, here or on another device, so only updating this one can read it */
+    | { type: "outdated" }
     /** Boot threw before the app could be shown - nothing suggests saved data is at fault, so it's left alone */
     | { type: "failed"; error: string }
     /** Saved copies of the data disagree, and only the user can say which to keep: nothing is saved until they do */
-    | { type: "conflict"; copies: StorageCopy[] };
+    | { type: "conflict"; copies: StorageCopy[]; reason: ConflictReason };
+
+export type ConflictReason =
+    | "changed-separately"
+    /** An account being linked holds data of its own. Nothing has been changed yet, so the user can back out. */
+    | "linking-remote";
 
 /** One of the copies offered when they disagree, described for the user to choose between */
 export interface StorageCopy {
@@ -26,8 +33,10 @@ export interface StorageCopy {
 }
 
 export type StorageCopySource =
-    /** The browser's own store, as the app holds it now */
+    /** What the browser's own store holds - offered as the app holds it now, where that is the copy the app loaded */
     | { type: "browser" }
+    /** What the app holds now, where no store holds the copy it loaded: something else saved there, or it can't save */
+    | { type: "open" }
     /** A target other than the browser's store, by its type in the storage library */
     | { type: "remote"; target: string }
     /** The database a Dexie version of the app saved into, since this one copied out of it */
@@ -58,11 +67,6 @@ export interface StorageConnection {
      * avoid replacing that screen with its own result.
      */
     hasFrozenForRecovery: () => boolean;
-    /**
-     * Whether nothing may be written anywhere, including a backup: storage has frozen for recovery, or
-     * the user is choosing between copies that disagree.
-     */
-    isHoldingWrites: () => boolean;
 }
 
 /** Whether boot has got far enough for the app, and anything laid over it, to be shown */
@@ -70,6 +74,7 @@ export const isAppRunning = (state: StorageState): boolean => {
     switch (state.type) {
         case "loading":
         case "unreadable":
+        case "outdated":
         case "failed":
         case "conflict":
             return false;
@@ -79,3 +84,6 @@ export const isAppRunning = (state: StorageState): boolean => {
             return true;
     }
 };
+
+/** What the app calls each type of remote target */
+export const REMOTE_NAMES: Record<string, string> = { dropbox: "Dropbox", gdrive: "Google Drive" };

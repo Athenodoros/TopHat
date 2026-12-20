@@ -7,16 +7,28 @@
  * and then left alone until the retention rules in `legacy/` let it go.
  *
  * Anything found that can't be used - a row that won't decode, data with no user in it, or data from
- * a newer version of the app - leaves the app on the recovery screen, and neither store is written.
+ * a newer version of the app - leaves the app on the recovery or update screen, and neither store is written.
  *
  * Copies of the data that disagree - the store's targets, or the store and an old database that a
  * Dexie version of the app has saved into since the copy - are settled by the rules in `conflicts.ts`
  * where they can be. Where they can't, the user chooses, and nothing is saved anywhere until they do.
+ *
+ * Remote targets - a Dropbox account, linked by `dropbox.ts` - are added and removed through here, so
+ * that a value taken from one goes into Redux the way any stored value does.
  */
 
+import type { DefaultTarget, Sync } from "personal-storage-wrapper";
+import { useSyncExternalStore } from "react";
 import { TopHatDispatch, TopHatStore } from "../..";
 import { AppSlice } from "../../app";
-import { DataSlice, getInitialTutorialLists, ListDataState, subscribeToDataUpdates, toListDataState } from "../../data";
+import {
+    DataSlice,
+    DataState,
+    getInitialTutorialLists,
+    ListDataState,
+    subscribeToDataUpdates,
+    toListDataState,
+} from "../../data";
 import { DataKeys, StubUserID, User } from "../../data/types";
 import { describeCopy, getGeneration, holdsRealData } from "./conflicts";
 import {
@@ -28,8 +40,8 @@ import {
 } from "./legacy";
 import { CURRENT_GENERATION, handleMigrationsAndUpdates } from "./migrations";
 import { rescueStorageContents } from "./rescue";
-import { openStore, Store, StoreReadError, UnusableContents } from "./store";
-import { StorageConnection, StorageCopy, StorageState } from "./types";
+import { ExistingRemoteValue, isLocalSync, openStore, Store, StoreReadError, UnusableContents } from "./store";
+import { ConflictReason, StorageConnection, StorageCopy, StorageState } from "./types";
 
 /** Data was found that can't be used, so nothing was written with it */
 class UnusableDataError extends Error {}
@@ -58,52 +70,69 @@ export const setupStorageAndLoadData = async (
                 copyingLegacy = true;
                 return legacy;
             },
+            getUnavailableValue: getInitialTutorialLists,
             validate: getProblemWithValue,
-            // Another tab may run an older version of the app, so its value is migrated as a stored one
-            // is, and the migrated value saved: the migrations run outside the echo guard
-            onExternalValue: (value) => {
-                if (debug) console.log("Updating store from another tab...");
+            isFromNewerVersion,
+            // It may come from an older version of the app, so it is migrated as a stored one is, and the
+            // migrated value saved: the migrations run outside the echo guard
+            onExternalValue: (value, from) => {
+                if (debug) console.log(`Updating store from another ${from}...`);
                 loadValueFromStorage(value);
+                applyUpkeep(() => TopHatDispatch(DataSlice.actions.updateTransactionSummaryStartDates()));
+
+                // Another tab's value may hold changes the user made there, which this one's targets haven't seen
+                if (from === "tab") dataWithoutUserChanges = null;
             },
             // Data saved by a newer version of the app open alongside this one, say: this tab stops
-            // saving and goes to the recovery screen, rather than load data it doesn't understand.
+            // saving and goes to the update screen, rather than load data it doesn't understand.
             // Boot may still be running, so it is told at once, before the slower rescue.
             onUnusableValue: (problem, contents) => freeze(getUnreadableState(problem, contents)),
             getLiveValue,
-            chooseCopy: async (copies) => {
+            hasUserChanges: () => TopHatStore.getState().data !== dataWithoutUserChanges,
+            chooseCopy: async (copies, stillDisagree) => {
                 const choices = copies.map(
-                    ({ source, timestamp, value, isLive }, index): Choice => ({
-                        copy: describeChoice("copy-" + index, source, timestamp, value),
+                    (copy, index): Choice => ({
+                        copy: describeChoice("copy-" + index, copy.source, copy.timestamp, copy.value),
                         // The library takes on exactly the value returned, so the app's own copy is taken
                         // as it is when chosen, with anything that changed while the user was choosing
-                        load: async () => (isLive ? getLiveValue() : value),
+                        load: async () => (copy.isLive ? getLiveValue() : copy.readAgain()),
                     })
                 );
-                return (await askUserToChoose(choices)).value;
+                return (await askUserToChoose(choices, stillDisagree)).value;
             },
         });
     } catch (error) {
-        if (error instanceof StoreReadError)
-            return error.unavailable
-                ? getUnavailableState(error.message)
-                : getUnreadableState(error.message, error.contents);
+        if (error instanceof StoreReadError) return getUnreadableState(error.message, error.contents);
         if (error instanceof UnusableDataError) return getUnreadableState(error.message, null);
         throw error;
     }
+
+    // Nothing can be saved in the browser. That is only harmless if the old database holds nothing either:
+    // if it does, that is data that can't be loaded, and must not look like a new install.
+    if (store.start.type === "unavailable") {
+        const rescuedRows = await rescueStorageContents(null);
+        if (rescuedRows) {
+            store.close();
+            return {
+                connection: NO_CONNECTION,
+                storage: { type: "unreadable", error: store.start.reason, rescuedRows },
+            };
+        }
+    }
+
     openedStore = store;
     store.subscribeToSyncs(tellSyncsListeners);
     tellSyncsListeners();
     const connection: StorageConnection = {
         debugVariables: store.debugVariables,
         hasFrozenForRecovery: () => frozenForRecovery,
-        isHoldingWrites: () => frozenForRecovery || choice !== null,
     };
 
     if (debug) console.log("Loading data from storage...");
     const migrated = loadValueFromStorage(store.getValue());
 
     // Before anything is saved, since the user may keep the old database's data instead
-    if (store.loadedFromStore && !frozenForRecovery) {
+    if (store.start.type === "loaded" && !frozenForRecovery) {
         const legacy = await resolveUnlockedLegacyDatabase();
         if (legacy.kept) {
             if (debug) console.log("Copying data saved by an earlier version of TopHat again...");
@@ -116,7 +145,7 @@ export const setupStorageAndLoadData = async (
     // While the user chooses between copies the library writes nothing, but it would still take a
     // value it was given as its own and send it to other tabs, which would load a copy nobody chose
     subscribeToDataUpdates(() => {
-        if (applyingFromStorage || choice) return;
+        if (savesPaused || choice) return;
         setTimeout(() => choice || store.save(getLiveValue()), 0);
     });
 
@@ -134,12 +163,14 @@ export const setupStorageAndLoadData = async (
     if (copyingLegacy) {
         if (saved) recordLegacyMigration();
     } else if (lockedLegacy) recordLegacyMigration();
-    else if (store.loadedFromStore)
+    else if (store.start.type === "loaded")
         await recordBootAndMaybeDeleteLegacyDatabase().catch((error) =>
             console.error("TopHat could not check on the database left by an earlier version", error)
         );
 
-    return { connection, storage: { type: store.loadedFromStore || copyingLegacy ? "loaded" : "empty" } };
+    if (store.start.type === "unavailable")
+        return { connection, storage: { type: "unavailable", error: store.start.reason } };
+    return { connection, storage: { type: store.start.type === "loaded" || copyingLegacy ? "loaded" : "empty" } };
 };
 
 /**
@@ -227,10 +258,17 @@ interface Choice {
     load: () => Promise<ListDataState>;
 }
 
+interface KeptCopy {
+    id: string;
+    value: ListDataState;
+}
+
 /** The choice the user has yet to make, or null. Nothing is saved anywhere while there is one. */
 let choice: {
     choices: Choice[];
-    resolve: (kept: { id: string; value: ListDataState }) => void;
+    /** Null if nothing was chosen, which only happens while linking a remote: see `askWhichToKeepWhenLinking` */
+    resolve: (kept: KeptCopy | null) => void;
+    reason: ConflictReason;
     /** What was on screen when the choice was put to the user */
     restore: StorageState;
 } | null = null;
@@ -241,18 +279,83 @@ let heldStorageState: StorageState | null = null;
 /** Choices are put to the user one at a time, should a second come up while one is open */
 let choosing: Promise<unknown> = Promise.resolve();
 
-const askUserToChoose = (choices: Choice[]) => {
+const offerChoice = (choices: Choice[], reason: ConflictReason, onOffered?: () => void) => {
     const asked = choosing.then(
         () =>
-            new Promise<{ id: string; value: ListDataState }>((resolve) => {
-                choice = { choices, resolve, restore: TopHatStore.getState().app.storage };
-                TopHatDispatch(
-                    AppSlice.actions.setStorageState({ type: "conflict", copies: choices.map(({ copy }) => copy) })
-                );
+            new Promise<KeptCopy | null>((resolve) => {
+                choice = { choices, resolve, reason, restore: TopHatStore.getState().app.storage };
+                const copies = choices.map(({ copy }) => copy);
+                TopHatDispatch(AppSlice.actions.setStorageState({ type: "conflict", copies, reason }));
+                onOffered?.();
             })
     );
     choosing = asked;
     return asked;
+};
+
+const askUserToChoose = async (choices: Choice[], stillDisagree?: () => Promise<boolean>): Promise<KeptCopy> =>
+    (await offerChoice(
+        choices,
+        "changed-separately",
+        stillDisagree && (() => void closeChoiceOnceCopiesAgree(stillDisagree))
+    ))!;
+
+const AGREEMENT_CHECK_MILLIS = 10 * 1000;
+
+/** Every open tab asks about the same disagreement, so an answer in one has to close the question in the others */
+const closeChoiceOnceCopiesAgree = async (stillDisagree: () => Promise<boolean>) => {
+    const open = choice;
+    const isOpen = () => choice === open && !frozenForRecovery;
+
+    while (isOpen()) {
+        await new Promise((resolve) => setTimeout(resolve, AGREEMENT_CHECK_MILLIS));
+        if (isOpen() && !(await stillDisagree()) && isOpen())
+            settleChoice({ id: "agreed-elsewhere", value: getLiveValue() });
+    }
+};
+
+/** Two tabs can ask about the same link, and once one has made it, there is nothing left to answer in the other */
+const closeChoiceOnceLinkedElsewhere = (isLinked: () => boolean) => {
+    const open = choice;
+    const unsubscribe = subscribeToSyncs(() => {
+        const isOpen = choice === open && !frozenForRecovery;
+        if (isOpen && !isLinked()) return;
+
+        unsubscribe();
+        if (isOpen) settleChoice(null);
+    });
+};
+
+/**
+ * Asks whether to keep the browser's data or what a remote being linked holds, before anything is changed.
+ * Null if the user would rather not link it, or another tab links one first, which `isLinked` says.
+ */
+export const askWhichToKeepWhenLinking = async (
+    target: DefaultTarget,
+    { value, savedAt }: { value: ListDataState; savedAt: Date },
+    isLinked: () => boolean
+): Promise<"browser" | "remote" | null> => {
+    const kept = await offerChoice(
+        [
+            {
+                // Where the browser can't save, nothing holds what is on screen but this page
+                copy: describeChoice(
+                    "browser",
+                    openedStore?.start.type === "unavailable" ? { type: "open" } : { type: "browser" },
+                    null,
+                    getLiveValue()
+                ),
+                load: async () => getLiveValue(),
+            },
+            {
+                copy: describeChoice("remote", { type: "remote", target: target.type }, savedAt, value),
+                load: async () => value,
+            },
+        ],
+        "linking-remote",
+        () => closeChoiceOnceLinkedElsewhere(isLinked)
+    );
+    return kept && (kept.id as "browser" | "remote");
 };
 
 const describeChoice = (
@@ -287,10 +390,20 @@ export const chooseStorageCopy = async (id: string) => {
     // Asked twice, or frozen by another tab while the copy was read
     if (choice !== open || frozenForRecovery) return;
 
+    settleChoice({ id, value });
+};
+
+/** Backs out of linking a remote that holds data of its own, leaving both copies as they are */
+export const declineStorageChoice = () => {
+    if (choice?.reason === "linking-remote") settleChoice(null);
+};
+
+const settleChoice = (kept: KeptCopy | null) => {
+    const { resolve, restore } = choice!;
     choice = null;
-    TopHatDispatch(AppSlice.actions.setStorageState(heldStorageState ?? open.restore));
+    TopHatDispatch(AppSlice.actions.setStorageState(heldStorageState ?? restore));
     heldStorageState = null;
-    open.resolve({ id, value });
+    resolve(kept);
 };
 
 /** Shows boot's result - unless the user is choosing between copies by then, and then once they have */
@@ -310,10 +423,47 @@ const tellSyncsListeners = () => syncsListeners.forEach((listener) => listener()
 /** The store's syncs, which say how saving is going: none until it opens */
 export const getSyncs = () => openedStore?.getSyncs() ?? NO_SYNCS;
 
+export const useSyncs = () => useSyncExternalStore(subscribeToSyncs, getSyncs);
+
 /** Calls `listener` whenever `getSyncs` changes, from the store opening on */
 export const subscribeToSyncs = (listener: () => void) => {
     syncsListeners.add(listener);
     return () => void syncsListeners.delete(listener);
+};
+
+/**
+ * Remote targets
+ */
+
+/** Why remote targets can't be added or removed now, or null if they can */
+export const getRemoteChangeProblem = (): string | null => {
+    if (openedStore === null || frozenForRecovery)
+        return "TopHat is not saving data at the moment, so it can't sync it.";
+    if (choice !== null) return "TopHat is waiting for you to choose which copy of your data to keep.";
+    return null;
+};
+
+/**
+ * Starts syncing to a target, with `changeData` making whatever change to the app's data goes with it. The
+ * change is made once the target is being added, so that the library saves it only after it has read the
+ * target: if the page is closed before then, the browser's store is as it was.
+ */
+export const addRemoteTarget = async (target: DefaultTarget, existing: ExistingRemoteValue, changeData: () => void) => {
+    const store = getStoreForRemoteChange();
+    const added = store.addRemote(target, existing);
+    withoutSaving(changeData);
+    await Promise.all([added, store.save(getLiveValue())]);
+};
+
+/** Takes a remote's value as the app's own, migrated as a value read from the store is, for the caller to save */
+export const loadRemoteValue = (value: ListDataState) => void loadValueFromStorage(value);
+
+export const removeRemoteSync = (sync: Sync<DefaultTarget>) => getStoreForRemoteChange().removeSync(sync);
+
+const getStoreForRemoteChange = () => {
+    const problem = getRemoteChangeProblem();
+    if (problem !== null) throw new Error(problem);
+    return openedStore!;
 };
 
 /** Stops saving for good, and shows the screen that says why once it is ready */
@@ -334,23 +484,43 @@ const getLiveValue = () => toListDataState(TopHatStore.getState().data);
  * change does. Without this flag, every value arriving from another tab would be written straight
  * back out again. It is read synchronously, because the listeners run inside the reducer.
  */
-let applyingFromStorage = false;
-const applyValueFromStorage = (value: ListDataState) => {
-    applyingFromStorage = true;
+let savesPaused = false;
+const withoutSaving = (change: () => void) => {
+    const wasPaused = savesPaused;
+    savesPaused = true;
     try {
-        TopHatDispatch(DataSlice.actions.setFromStorage(withEveryList(value)));
+        change();
     } finally {
-        applyingFromStorage = false;
+        savesPaused = wasPaused;
     }
 };
 
+/** The app's data for as long as it is as it was loaded, give or take TopHat's own upkeep */
+let dataWithoutUserChanges: DataState | null = null;
+
 /** Puts a value from storage into Redux and migrates it, returning whether the migrations changed anything */
 const loadValueFromStorage = (value: ListDataState) => {
-    applyValueFromStorage(value);
+    withoutSaving(() => TopHatDispatch(DataSlice.actions.setFromStorage(withEveryList(value))));
 
     const beforeMigrations = TopHatStore.getState().data;
     handleMigrationsAndUpdates(getGeneration(value));
-    return TopHatStore.getState().data !== beforeMigrations;
+    dataWithoutUserChanges = TopHatStore.getState().data;
+    return dataWithoutUserChanges !== beforeMigrations;
+};
+
+/**
+ * Makes a change that every device works out for itself, such as rolling caches on to a new month. It is
+ * left to be saved along with the user's next change. Saved by itself, it would make this copy of the data look
+ * changed, and be asked about against a real change on another device - so even a change that is `worthSaving`
+ * only is while no remote is linked.
+ */
+export const applyUpkeep = (change: () => void, { worthSaving = false } = {}) => {
+    const hadUserChanges = TopHatStore.getState().data !== dataWithoutUserChanges;
+
+    if (worthSaving && getSyncs().every(isLocalSync)) change();
+    else withoutSaving(change);
+
+    if (!hadUserChanges) dataWithoutUserChanges = TopHatStore.getState().data;
 };
 
 /**
@@ -361,7 +531,7 @@ const withEveryList = (value: ListDataState) =>
     Object.fromEntries(DataKeys.map((key) => [key, value[key] ?? []])) as unknown as ListDataState;
 
 /** Why a stored value can't be loaded, or null if it can. A missing list is not a problem: see above. */
-const getProblemWithValue = (value: unknown): string | null => {
+export const getProblemWithValue = (value: unknown): string | null => {
     const lists = value as Partial<ListDataState>;
     if (
         typeof value !== "object" ||
@@ -373,18 +543,24 @@ const getProblemWithValue = (value: unknown): string | null => {
     const user = ((lists.user ?? []) as User[]).find((user) => user?.id === StubUserID);
     if (user === undefined) return "The saved data has no user settings in it, so TopHat can't tell what it holds.";
 
-    const generation = user.generation ?? 0;
-    if (generation > CURRENT_GENERATION)
-        return `This data was saved by a newer version of TopHat (generation ${generation}, where this version reads up to ${CURRENT_GENERATION}). Reloading the page may update TopHat.`;
+    if (isFromNewerVersion(value))
+        return `This data was saved by a newer version of TopHat (generation ${user.generation}, where this version reads up to ${CURRENT_GENERATION}).`;
 
     return null;
+};
+
+export const isFromNewerVersion = (value: unknown) => {
+    const users = (value as Partial<ListDataState> | null | undefined)?.user;
+    return (
+        Array.isArray(users) &&
+        users.some((user) => user?.id === StubUserID && (user.generation ?? 0) > CURRENT_GENERATION)
+    );
 };
 
 /** Where boot found nothing it could open, and so nothing that could stop saving later */
 const NO_CONNECTION: StorageConnection = {
     debugVariables: {},
     hasFrozenForRecovery: () => false,
-    isHoldingWrites: () => false,
 };
 
 const getUnreadableState = async (
@@ -392,21 +568,10 @@ const getUnreadableState = async (
     contents: UnusableContents | null
 ): Promise<{ connection: StorageConnection; storage: StorageState }> => ({
     connection: NO_CONNECTION,
-    storage: { type: "unreadable", error, rescuedRows: await rescueStorageContents(contents) },
+    storage:
+        contents?.type === "value" && isFromNewerVersion(contents.value)
+            ? { type: "outdated" }
+            : { type: "unreadable", error, rescuedRows: await rescueStorageContents(contents) },
 });
-
-/**
- * The store can't be opened at all, and has never been opened in this browser. That is only harmless
- * if there is nothing in the old database either: if there is, it is data that can't be loaded, and
- * must not look like a new install.
- */
-const getUnavailableState = async (
-    error: string
-): Promise<{ connection: StorageConnection; storage: StorageState }> => {
-    const unreadable = await getUnreadableState(error, null);
-    if (unreadable.storage.type === "unreadable" && unreadable.storage.rescuedRows) return unreadable;
-
-    return { connection: NO_CONNECTION, storage: { type: "unavailable", error } };
-};
 
 const getErrorMessage = (error: unknown) => (error instanceof Error && error.message) || "" + error;

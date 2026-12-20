@@ -1,4 +1,4 @@
-import { min, toPairs } from "lodash";
+import { isEqual, min, toPairs } from "lodash";
 import { DateTime } from "luxon";
 import { TopHatDispatch, TopHatStore } from "..";
 import { ID, SDate, formatDate, getCurrentMonth } from "../../state/shared/values";
@@ -6,6 +6,7 @@ import { DataSlice } from "../data";
 import { CurrencyExchangeRate, CurrencySyncType, StubUserID } from "../data/types";
 import { DailyCache } from "../shared/dailycache";
 import { CURRENCY_NOTIFICATION_ID } from "./notifications/types";
+import { applyUpkeep } from "./storage";
 
 const CACHE = new DailyCache<CurrencyExchangeRate[]>("CURRENCY_RATE_CACHE");
 
@@ -119,17 +120,24 @@ export const updateSyncedCurrencies = () => {
             })
     )
         .then((results) => {
-            if (results.every((result) => result))
-                TopHatDispatch(DataSlice.actions.updateCurrencyRates(results as NonNullable<(typeof results)[0]>[]));
-            else setSyncError();
+            if (!results.every((result) => result)) return setSyncError();
+
+            const updates = results as NonNullable<(typeof results)[0]>[];
+            const { entities } = TopHatStore.getState().data.currency;
+            applyUpkeep(() => TopHatDispatch(DataSlice.actions.updateCurrencyRates(updates)), {
+                // Not for the time of the sync alone, which every device keeps up for itself
+                worthSaving: updates.some(({ id, rates }) => !isEqual(entities[id]?.rates, rates)),
+            });
         })
         .catch(setSyncError);
 };
 
 const setSyncError = () =>
-    TopHatDispatch(
-        DataSlice.actions.updateNotificationState({
-            id: CURRENCY_NOTIFICATION_ID,
-            contents: "",
-        })
+    applyUpkeep(() =>
+        TopHatDispatch(
+            DataSlice.actions.updateNotificationState({
+                id: CURRENCY_NOTIFICATION_ID,
+                contents: "",
+            })
+        )
     );

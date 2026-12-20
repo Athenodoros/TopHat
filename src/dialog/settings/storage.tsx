@@ -1,17 +1,69 @@
-import { CheckCircle } from "@mui/icons-material";
-import { Button, Card, CircularProgress, Typography } from "@mui/material";
+import { CheckCircle, CloudOff, Warning } from "@mui/icons-material";
+import { Alert, Button, Card, CircularProgress, Typography } from "@mui/material";
 import { Box } from "@mui/system";
-import React from "react";
+import type { SyncStatus } from "personal-storage-wrapper";
+import React, { useEffect, useRef, useState } from "react";
+import { PopupAlert, setPopupAlert } from "../../app/popups";
+import { updateAndReload } from "../../app/update";
+import { assertNever } from "../../shared/data";
 import { TopHatDispatch } from "../../state";
 import { DataSlice } from "../../state/data";
 import { useUserData } from "../../state/data/hooks";
-import { redirectToDropboxAuthURI } from "../../state/logic/dropbox";
+import { useSyncs } from "../../state/logic/storage";
+import {
+    DROPBOX_FAILING_MESSAGE,
+    DROPBOX_UNREADABLE_MESSAGE,
+    DropboxLinkOutcome,
+    findDropboxSync,
+    linkDropboxAccount,
+    unlinkDropbox,
+    useIsLinkingDropbox,
+} from "../../state/logic/storage/dropbox";
+import { moveLegacyDropboxLink } from "../../state/logic/storage/legacy/dropbox-link";
 import { Greys, Intents } from "../../styles/colours";
 import DropboxLogo from "./dropbox.svg";
 import { SettingsDialogContents, SettingsDialogDivider, SettingsDialogPage } from "./shared";
 
 export const DialogStorageContents: React.FC = () => {
-    const config = useUserData((user) => user.dropbox);
+    const dropbox = findDropboxSync(useSyncs());
+    const legacyLink = useUserData((user) => (typeof user.dropbox === "object" ? user.dropbox : undefined));
+
+    const [changing, setChanging] = useState(false);
+    const isLinking = useIsLinkingDropbox();
+    const [problem, setProblem] = useState<Problem | null>(null);
+
+    const isOpen = useRef(false);
+    useEffect(() => {
+        isOpen.current = true;
+        return () => void (isOpen.current = false);
+    }, []);
+
+    // Signing in and reading the account take a while, and the settings may be closed by the time they fail
+    const showProblem = (problem: Problem) =>
+        isOpen.current ? setProblem(problem) : setPopupAlert({ ...problem, severity: "error", duration: null });
+
+    // Called in the click itself, since Safari only allows the sign-in popup then
+    const runChange = (change: () => Promise<void>) => {
+        setProblem(null);
+        setChanging(true);
+        change()
+            .catch((error: unknown) => showProblem({ message: error instanceof Error ? error.message : String(error) }))
+            .finally(() => setChanging(false));
+    };
+    const showOutcome = (outcome: DropboxLinkOutcome) => {
+        if (outcome.type === "failed") return showProblem({ message: outcome.message });
+        if (outcome.type === "outdated") return showProblem(OUTDATED_PROBLEM);
+        if (outcome.type !== "linked") return setPopupAlert(LINK_ALERTS[outcome.type]);
+
+        setPopupAlert(LINK_ALERTS[outcome.isInStep ? outcome.kept : "not-in-step"]);
+    };
+    const link = () => runChange(async () => showOutcome(await linkDropboxAccount()));
+    const moveLegacyLink = () =>
+        runChange(async () => {
+            const outcome = await moveLegacyDropboxLink();
+            if (outcome.type !== "no-longer-needed") showOutcome(outcome);
+        });
+    const unlink = () => runChange(unlinkDropbox);
 
     return (
         <SettingsDialogPage title="Cloud Data Storage">
@@ -22,6 +74,21 @@ export const DialogStorageContents: React.FC = () => {
             </Typography>
             <SettingsDialogDivider />
             <SettingsDialogContents>
+                {problem ? (
+                    <Alert
+                        severity="error"
+                        sx={{ margin: "10px 50px 0 50px", flexShrink: 0 }}
+                        action={
+                            problem.action ? (
+                                <Button color="inherit" size="small" onClick={problem.action.callback}>
+                                    {problem.action.name}
+                                </Button>
+                            ) : undefined
+                        }
+                    >
+                        {problem.message}
+                    </Alert>
+                ) : undefined}
                 <Card
                     sx={{
                         display: "flex",
@@ -40,25 +107,21 @@ export const DialogStorageContents: React.FC = () => {
                     }}
                 >
                     <img src={DropboxLogo} />
-                    {config === "loading" ? (
+                    {changing || isLinking ? (
                         <CircularProgress />
-                    ) : config ? (
+                    ) : dropbox ? (
                         <>
-                            <Box sx={{ display: "flex", alignItems: "center" }}>
-                                <Typography variant="subtitle2" marginRight={10}>
-                                    {config.name}
-                                </Typography>
-                                <CheckCircle htmlColor={Intents.success.light} fontSize="small" />
-                            </Box>
-                            <Typography variant="caption" color={Greys[700]}>
-                                {config.email}
-                            </Typography>
-                            <Button onClick={removeDropboxSync}>Remove</Button>
+                            <Account {...dropbox.target.user} status={describeStatus(dropbox.status)} />
+                            <RemoveButton key="dropbox" onRemove={unlink} />
+                        </>
+                    ) : legacyLink ? (
+                        <>
+                            <Account {...legacyLink} status={LEGACY_LINK_STATUS} />
+                            <LinkButton onClick={moveLegacyLink} text="Link Now" />
+                            <RemoveButton key="legacy" onRemove={clearLegacyLink} />
                         </>
                     ) : (
-                        <Button size="large" onClick={redirectToDropboxAuthURI} variant="outlined">
-                            Link Account
-                        </Button>
+                        <LinkButton onClick={link} text="Link Account" />
                     )}
                 </Card>
             </SettingsDialogContents>
@@ -66,4 +129,110 @@ export const DialogStorageContents: React.FC = () => {
     );
 };
 
-const removeDropboxSync = () => TopHatDispatch(DataSlice.actions.removeDropoxSync());
+type Problem = Pick<PopupAlert, "message" | "action">;
+
+const OUTDATED_PROBLEM: Problem = {
+    message: "This Dropbox account holds data from a newer version of TopHat. Update TopHat, then link it again.",
+    action: { name: "Update", callback: updateAndReload },
+};
+
+const LINK_ALERTS = {
+    "sign-in-cancelled": { message: "Dropbox sign-in was cancelled, or the popup was blocked.", severity: "warning" },
+    "declined-to-choose": { message: "Dropbox not linked. Nothing has been changed.", severity: "info" },
+    "linked-in-another-tab": { message: "Dropbox was linked in another tab.", severity: "info" },
+    browser: { message: "Dropbox linked, and syncing.", severity: "success" },
+    dropbox: { message: "Dropbox linked, and the data in it loaded.", severity: "success" },
+    "not-in-step": { message: "Dropbox linked, but your data hasn't reached it yet.", severity: "warning" },
+} as const;
+
+const clearLegacyLink = () => TopHatDispatch(DataSlice.actions.clearLegacyDropboxLink({ expired: false }));
+
+const LinkButton: React.FC<{ onClick: () => void; text: string }> = ({ onClick, text }) => (
+    <Button size="large" onClick={onClick} variant="outlined">
+        {text}
+    </Button>
+);
+
+const RemoveButton: React.FC<{ onRemove: () => void }> = ({ onRemove }) => {
+    const [confirming, setConfirming] = useState(false);
+    return (
+        <Button
+            color="error"
+            variant={confirming ? "contained" : undefined}
+            onClick={confirming ? onRemove : () => setConfirming(true)}
+        >
+            {confirming ? "Confirm" : "Remove"}
+        </Button>
+    );
+};
+
+interface AccountStatus {
+    icon: React.ReactNode;
+    message: { text: string; colour: string } | null;
+}
+
+const Account: React.FC<{ name: string; email: string; status: AccountStatus }> = ({ name, email, status }) => (
+    <>
+        <Box sx={{ display: "flex", alignItems: "center" }}>
+            <Typography variant="subtitle2" marginRight={10}>
+                {name}
+            </Typography>
+            {status.icon}
+        </Box>
+        <Typography variant="caption" color={Greys[700]}>
+            {email}
+        </Typography>
+        {status.message ? (
+            <Typography
+                variant="caption"
+                color={status.message.colour}
+                sx={{ margin: "12px 30px 0 30px", textAlign: "center" }}
+            >
+                {status.message.text}
+            </Typography>
+        ) : undefined}
+    </>
+);
+
+const IN_STEP_ICON = <CheckCircle htmlColor={Intents.success.light} fontSize="small" />;
+const WAITING_ICON = <CloudOff htmlColor={Greys[600]} fontSize="small" />;
+const FAILING_ICON = <Warning htmlColor={Intents.danger.light} fontSize="small" />;
+
+const waiting = (text: string): AccountStatus => ({ icon: WAITING_ICON, message: { text, colour: Greys[700] } });
+const failing = (text: string): AccountStatus => ({
+    icon: FAILING_ICON,
+    message: { text, colour: Intents.danger.main },
+});
+
+const FAILING = failing(DROPBOX_FAILING_MESSAGE);
+const UNREADABLE = failing(DROPBOX_UNREADABLE_MESSAGE);
+const LEGACY_LINK_STATUS = waiting(
+    "Linked by an earlier version of TopHat. Nothing is backed up to this account until it is linked again here."
+);
+
+const describeStatus = (status: SyncStatus): AccountStatus => {
+    switch (status.type) {
+        case "IN_STEP":
+            return { icon: IN_STEP_ICON, message: null };
+        case "UNREACHABLE":
+            return status.cause === "FAILED" ? FAILING : waiting("TopHat can't reach Dropbox at the moment.");
+        case "BEHIND":
+            switch (status.cause) {
+                case "FAILED":
+                    return FAILING;
+                case "MOVED_ON":
+                    return waiting("This account has changed elsewhere, and TopHat is checking it.");
+                case "OFFLINE":
+                case "INHERITED":
+                    return waiting(
+                        "The latest changes haven't reached this account yet. TopHat sends them once it can reach Dropbox."
+                    );
+                default:
+                    return assertNever(status);
+            }
+        case "UNREADABLE":
+            return UNREADABLE;
+        default:
+            return assertNever(status);
+    }
+};

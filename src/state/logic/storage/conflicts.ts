@@ -104,16 +104,22 @@ export type Resolution = { type: "keep"; value: ListDataState } | { type: "choos
 /** The most that the browser's clock and a remote's are assumed to differ by, when nothing else can decide */
 export const CLOCK_TOLERANCE_MILLIS = 60 * 1000;
 
-/** The browser's copy, which is unknown where it couldn't be read or has changed underneath the manager */
+/**
+ * The browser's copy: at startup what its store holds, and afterwards the app's value as last saved there. Unknown
+ * where it couldn't be read, or something else has saved there since.
+ */
 export type LocalCopy = { type: "known"; copy: TargetCopy } | { type: "unknown" };
 
 export interface Disagreement {
     local: LocalCopy;
-    remotes: TargetCopy[];
+    /** Every other copy: the remotes', and the browser's where it is unknown because something else saved there */
+    others: TargetCopy[];
     /** The value the app loaded, before the other copies were read */
     original: ListDataState;
     /** The value the app holds now, which may include changes made since it loaded */
     live: ListDataState;
+    /** Whether the user has changed it since it loaded, rather than only TopHat's own upkeep */
+    liveHasUserChanges: boolean;
     /**
      * What to do where a target has no history. When the app starts, the timestamps are the best there
      * is. A remote with no history found any later has just been added, which the code adding it is
@@ -133,23 +139,30 @@ export interface Disagreement {
  */
 export const resolveCopies = ({
     local: maybeLocal,
-    remotes,
+    others,
     original,
     live,
+    liveHasUserChanges,
     withoutHistory,
 }: Disagreement): Resolution => {
     if (maybeLocal.type === "unknown") return { type: "choose" };
     const local = maybeLocal.copy;
 
-    const differing = remotes.filter((remote) => !isSameData(remote.value, local.value));
-    const verdicts = differing.map((remote) => getVerdict(local, remote, withoutHistory));
+    const differing = others.filter((other) => !isSameData(other.value, local.value));
+    const verdicts = differing.map((other) => getVerdict(local, other, withoutHistory));
     if (verdicts.includes("choose")) return { type: "choose" };
 
-    // Every remote that has moved on has to agree on where to: one that hasn't is simply behind
+    // Every other copy that has moved on has to agree on where to: one that hasn't is simply behind. Once the browser's
+    // copy is known, the others are the remotes'.
     const newer = differing.filter((_, index) => verdicts[index] === "remote");
-    if (newer.some((remote) => !isSameData(remote.value, newer[0].value))) return { type: "choose" };
+    if (newer.some((other) => !isSameData(other.value, newer[0].value))) return { type: "choose" };
 
-    return keepUnlessChangedSinceLoading(newer.length ? newer[0].value : local.value, original, live);
+    // The app may have been changed since it loaded, while the other copies were being read. Keeping the copy
+    // it loaded keeps those changes. Keeping another loses them, which is only for the user to decide - unless
+    // they are TopHat's own, which it makes again.
+    const winner = newer.length ? newer[0].value : local.value;
+    if (isSameData(winner, original)) return { type: "keep", value: live };
+    return liveHasUserChanges && !isSameData(live, original) ? { type: "choose" } : { type: "keep", value: winner };
 };
 
 const getVerdict = (
@@ -169,16 +182,11 @@ const getVerdict = (
 };
 
 /**
- * The app may have been changed since it loaded, while the other copies were being read. Keeping the
- * copy it loaded keeps those changes. Keeping another copy loses them, which is only for the user to
- * decide, unless there are none.
+ * Whether the choices already offer what is on screen: the copy the app loaded, as it holds it now, or a copy the
+ * same as that. Where none does, it is to be offered by itself.
  */
-const keepUnlessChangedSinceLoading = (winner: ListDataState, original: ListDataState, live: ListDataState) =>
-    isSameData(winner, original)
-        ? ({ type: "keep", value: live } as const)
-        : isSameData(live, original)
-        ? ({ type: "keep", value: winner } as const)
-        : ({ type: "choose" } as const);
+export const offersLive = (choices: { value: ListDataState; isLive: boolean }[], live: ListDataState) =>
+    choices.some(({ value, isLive }) => isLive || isSameData(value, live));
 
 /**
  * The copies to offer the user, without repeats. The one the app loaded is offered as the app holds it
