@@ -4,7 +4,6 @@
  */
 
 import { DefaultTarget, DropboxTarget, ErrorResult, readValueFromTarget, Sync } from "personal-storage-wrapper";
-import { useSyncExternalStore } from "react";
 import { TopHatDispatch, TopHatStore } from "../..";
 import { BASE_PATHNAME } from "../../app";
 import { DataSlice, ListDataState, toListDataState } from "../../data";
@@ -20,6 +19,7 @@ import {
     removeRemoteSync,
 } from "./index";
 import { readLegacyDropboxBackup } from "./legacy/dropbox";
+import { whileLinking } from "./linking";
 
 export const DROPBOX_APP_KEY = "7ru69iyjvo0wz6t";
 const DROPBOX_REDIRECT_URI = `${window.location.origin}${BASE_PATHNAME}/dropbox.html`;
@@ -44,24 +44,6 @@ export type DropboxLinkOutcome =
     /** Dropbox won't let this link read the account: only a new sign-in gets the permissions the Dropbox app has now */
     | { type: "missing-permission"; message: string }
     | { type: "failed"; message: string };
-
-/** Kept here since the settings page goes away while the user chooses between copies */
-let isLinking = false;
-const linkingListeners = new Set<() => void>();
-const setIsLinking = (value: boolean) => {
-    isLinking = value;
-    linkingListeners.forEach((listener) => listener());
-};
-const subscribeToLinking = (listener: () => void) => {
-    linkingListeners.add(listener);
-    return () => void linkingListeners.delete(listener);
-};
-export const useIsLinkingDropbox = () => useSyncExternalStore(subscribeToLinking, () => isLinking);
-
-export const whileLinking = <T>(link: () => Promise<T>): Promise<T> => {
-    setIsLinking(true);
-    return link().finally(() => setIsLinking(false));
-};
 
 export const linkDropboxAccount = (): Promise<DropboxLinkOutcome> => whileLinking(signInAndConnect);
 
