@@ -67,6 +67,31 @@ test("refuses an export from a newer version of TopHat", async () => {
     );
 });
 
+test("refuses an export whose lists aren't in the form TopHat exports them in", async () => {
+    const damaged = async (change: (state: any) => void) => {
+        const state = JSON.parse(exportJSON());
+        change(state);
+        return readDataFile(fileWithContents("damaged.json", JSON.stringify(state)));
+    };
+
+    await expect(damaged((state) => (state.account = []))).rejects.toThrow("damaged");
+    await expect(damaged((state) => (state.account.ids = {}))).rejects.toThrow("damaged");
+    await expect(damaged((state) => state.category.ids.push("missing"))).rejects.toThrow("damaged");
+    await expect(damaged((state) => (state.user.ids = []))).rejects.toThrow("damaged");
+});
+
+test("reads a list missing from an export as empty, as one from before it was added", async () => {
+    const state = JSON.parse(exportJSON());
+    delete state.account;
+
+    const data = await readDataFile(fileWithContents("old.json", JSON.stringify(state)));
+    expect(data.account).toEqual({ ids: [], entities: {} });
+
+    importData(data);
+    expect(TopHatStore.getState().data.account.ids).toEqual([]);
+    expect(TopHatStore.getState().data.user.entities[StubUserID]!.alphavantage).toBe("restored");
+});
+
 test("refuses a CSV export ZIP", async () => {
     const contents = await zipWithFiles({ "account.csv": "id,name\n1,Cheque" });
     await expect(readDataFile(fileWithContents("TopHat Data.zip", contents))).rejects.toThrow("CSV export");

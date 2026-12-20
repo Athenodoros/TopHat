@@ -108,7 +108,7 @@ export const CLOCK_TOLERANCE_MILLIS = 60 * 1000;
  * The browser's copy: at startup what its store holds, and afterwards the app's value as last saved there. Unknown
  * where it couldn't be read, or something else has saved there since.
  */
-export type LocalCopy = { type: "known"; copy: TargetCopy } | { type: "unknown" };
+type LocalCopy = { type: "known"; copy: TargetCopy } | { type: "unknown" };
 
 export interface Disagreement {
     local: LocalCopy;

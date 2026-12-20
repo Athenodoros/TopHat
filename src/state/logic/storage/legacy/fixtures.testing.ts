@@ -1,6 +1,6 @@
 /**
- * Test-only access to the IndexedDB database that TopHat persists into, along with a small set of
- * saved data to run tests against.
+ * Test-only access to the IndexedDB database the Dexie version of TopHat saved into (`TopHatDatabase`),
+ * along with a small set of saved data to run tests against.
  *
  * These utilities are written against the raw IndexedDB API rather than Dexie, so that they
  * describe what is actually left in the browser rather than what one particular library makes of

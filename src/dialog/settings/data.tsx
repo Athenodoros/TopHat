@@ -10,10 +10,11 @@ import { createAndDownloadFile } from "../../shared/data";
 import { handleTextFieldChange } from "../../shared/events";
 import { TopHatStore } from "../../state";
 import { DataKeys } from "../../state/data/types";
-import { importJSONData } from "../../state/logic/import";
+import { importData, readDataFile } from "../../state/logic/import";
 import { restartDemo, wipeAllData } from "../../state/logic/startup";
 import { useSyncs } from "../../state/logic/storage";
 import { findDropboxSync } from "../../state/logic/storage/dropbox";
+import { useIsLinkingDropbox } from "../../state/logic/storage/linking";
 import { hasMissedWrite } from "../../state/logic/storage/store";
 import { Greys, WHITE } from "../../styles/colours";
 import { EditValueContainer } from "../shared";
@@ -80,7 +81,8 @@ export const DialogImportContents: React.FC = () => {
     const dropbox = findDropboxSync(useSyncs());
     const unlinksDropbox = dropbox ? (hasMissedWrite(dropbox) ? UNLINKS_DROPBOX_BEHIND : UNLINKS_DROPBOX) : "";
     const [text, setText] = useState("");
-    const [running, setRunning] = useState<"demo" | "wipe" | null>(null);
+    const [running, setRunning] = useState<"import" | "demo" | "wipe" | null>(null);
+    const isLinking = useIsLinkingDropbox();
     const ButtonProps = {
         variant: "outlined",
         color: "error",
@@ -88,7 +90,7 @@ export const DialogImportContents: React.FC = () => {
         disabled: running !== null || text.toUpperCase() !== "PERMANENTLY DELETE ALL DATA",
     } as const;
 
-    const run = useCallback((type: "demo" | "wipe", action: () => Promise<void>) => {
+    const run = useCallback((type: "import" | "demo" | "wipe", action: () => Promise<void>) => {
         setRunning(type);
         setTimeout(
             () =>
@@ -115,14 +117,30 @@ export const DialogImportContents: React.FC = () => {
             <SettingsDialogContents>
                 <EditValueContainer
                     label={
-                        <Button {...ButtonProps} component="label">
-                            Import JSON
-                            <input hidden={true} type="file" ref={onCreateFileInput} />
+                        <Button
+                            {...ButtonProps}
+                            // Linking Dropbox may replace the data with the account's, as in the tutorial
+                            disabled={ButtonProps.disabled || isLinking}
+                            component="label"
+                            variant={running === "import" ? "contained" : "outlined"}
+                        >
+                            {running === "import" ? <RunningIcon /> : "Import JSON"}
+                            <input
+                                hidden={true}
+                                type="file"
+                                accept=".json,.zip"
+                                onChange={(event) => {
+                                    const file = event.target.files?.[0];
+                                    event.target.value = ""; // So that choosing the same file again still imports it
+                                    if (file) run("import", () => readDataFile(file).then(importData));
+                                }}
+                            />
                         </Button>
                     }
                 >
                     <Typography variant="body2" sx={ItalicsSx}>
-                        <strong>Import</strong> - Upload a JSON export of a TopHat state to recreate it.
+                        <strong>Import</strong> - Upload a JSON export of a TopHat state, or a ZIP containing one, to
+                        recreate it.
                         {dropbox ? " It replaces the data in Dropbox too, and on every device synced to it." : ""}
                     </Typography>
                 </EditValueContainer>
@@ -173,13 +191,3 @@ const RunningIcon: React.FC = () => (
         <CircularProgress size="small" sx={{ color: WHITE }} />
     </Box>
 );
-
-const reader = new FileReader();
-reader.onload = () => importJSONData(reader.result as string);
-const onCreateFileInput = (input: HTMLInputElement) => {
-    if (!input) return;
-
-    input.onchange = () => {
-        if (input?.files) reader.readAsText(input.files[0]);
-    };
-};

@@ -48,6 +48,8 @@ const getDefaultPageState = (page: PageStateType | null) => ({
 export const getAppStateFromPagePath = (location: Location): Omit<AppState, "storage" | "jsonImport"> => {
     const [_, page, id] = trimEnd(location.pathname, "#").substring(BASE_PATHNAME.length).split("/");
 
+    // Where an earlier version's Dropbox sign-in came back to. A tab still running one can send the user
+    // here, so it opens the storage settings, where they can link again. Today's sign-in uses `dropbox.html`
     if (page === "dropbox")
         return {
             dialog: { ...DefaultDialogs, id: "settings", settings: "storage" },

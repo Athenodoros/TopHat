@@ -62,7 +62,7 @@ const startTopHat = async () => {
     // Set up listener for forward/back browser buttons, correct initial path if necessary
     window.onpopstate = () => TopHatDispatch(AppSlice.actions.setPageStateFromPath());
 
-    // Set up IDB, if present
+    // Load the saved data, copying an earlier version's database if the store is empty
     const { connection, storage } = await setupStorageAndLoadData(debug);
 
     // Debug variables

@@ -4,11 +4,9 @@ import { TopHatDispatch, TopHatStore } from "../../state";
 import { AppSlice, JSONImportStatus } from "../../state/app";
 import { DataSlice, DataState } from "../../state/data";
 import { updateSyncedCurrencies } from "../../state/logic/currencies";
-import { StubUserID } from "../data/types";
+import { DataKeys, StubUserID } from "../data/types";
 import { isLinkingDropbox } from "./storage/linking";
 import { CURRENT_GENERATION, handleMigrationsAndUpdates } from "./storage/migrations";
-
-export const importJSONData = (file: string) => importData(JSON.parse(file) as DataState);
 
 export const importData = (data: DataState) =>
     batch(() => {
@@ -57,8 +55,25 @@ export const parseDataJSON = (contents: string): DataState => {
             "This export was made by a newer version of TopHat. Reload this page to update TopHat, then try again."
         );
 
-    return data;
+    if (
+        !DataKeys.every((key) => data[key] === undefined || isEntityList(data[key])) ||
+        // The user is found by id here, but saved from the list of ids, so it must be in both
+        !data.user.ids.some((id: unknown) => String(id) === String(StubUserID)) ||
+        data.user.entities[StubUserID].id !== StubUserID
+    )
+        throw new Error("This file is damaged: some of it isn't in the form TopHat exports it in.");
+
+    // A list added since the export was made starts empty, as it does when loading from storage
+    return Object.fromEntries(DataKeys.map((key) => [key, data[key] ?? { ids: [], entities: {} }])) as DataState;
 };
+
+const isEntityList = (list: unknown) => {
+    if (!isObject(list)) return false;
+    const { ids, entities } = list;
+    return Array.isArray(ids) && isObject(entities) && ids.every((id) => isObject(entities[id]));
+};
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
 /** Read a file dropped on or chosen from the tutorial, recording it in the app state for the tutorial to import. */
 export const handleJSONFileUpload = async (files: File[]) => {
