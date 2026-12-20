@@ -61,7 +61,7 @@ export const DropboxLinkExpiredNotificationDefinition: NotificationRuleDefinitio
     id: DROPBOX_LINK_EXPIRED_NOTIFICATION_ID,
     display: () => ({
         icon: CloudOff,
-        title: "Dropbox Link Expired",
+        title: "Dropbox Link No Longer Works",
         colour: Intents.danger.main,
         dismiss: DefaultDismissNotificationThunk(DROPBOX_LINK_EXPIRED_NOTIFICATION_ID),
         buttons: [{ text: "Storage Settings", onClick: goToStorageSettings }],

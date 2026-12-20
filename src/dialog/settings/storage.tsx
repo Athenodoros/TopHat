@@ -51,7 +51,8 @@ export const DialogStorageContents: React.FC = () => {
             .finally(() => setChanging(false));
     };
     const showOutcome = (outcome: DropboxLinkOutcome) => {
-        if (outcome.type === "failed") return showProblem({ message: outcome.message });
+        if (outcome.type === "failed" || outcome.type === "missing-permission")
+            return showProblem({ message: outcome.message });
         if (outcome.type === "outdated") return showProblem(OUTDATED_PROBLEM);
         if (outcome.type !== "linked") return setPopupAlert(LINK_ALERTS[outcome.type]);
 

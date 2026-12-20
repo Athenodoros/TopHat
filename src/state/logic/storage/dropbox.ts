@@ -41,6 +41,8 @@ export type DropboxLinkOutcome =
     | { type: "linked-in-another-tab" }
     /** The account holds data from a newer version of TopHat, so this one has to be updated first */
     | { type: "outdated" }
+    /** Dropbox won't let this link read the account: only a new sign-in gets the permissions the Dropbox app has now */
+    | { type: "missing-permission"; message: string }
     | { type: "failed"; message: string };
 
 /** Kept here since the settings page goes away while the user chooses between copies */
@@ -101,7 +103,12 @@ interface AccountCopy {
     savedAt: Date;
 }
 
-type AccountContents = AccountCopy | { type: "empty" } | { type: "outdated" } | { type: "failed"; message: string };
+type AccountContents =
+    | AccountCopy
+    | { type: "empty" }
+    | { type: "outdated" }
+    | { type: "missing-permission"; error: ErrorResult }
+    | { type: "failed"; message: string };
 
 const readAccount = async (target: DropboxTarget): Promise<AccountContents> => {
     const current = await readValueFromTarget<ListDataState, DropboxTarget>(
@@ -111,6 +118,7 @@ const readAccount = async (target: DropboxTarget): Promise<AccountContents> => {
     );
     if (current.type === "error") {
         if (isFromNewerVersion(current.decoded)) return { type: "outdated" };
+        if (lacksPermission(current)) return { type: "missing-permission", error: current };
         const lead = current.error === "CORRUPT_VALUE" ? UNUSABLE_FILE : UNREADABLE_ACCOUNT;
         return { type: "failed", message: describeError(lead, current) };
     }
@@ -122,6 +130,7 @@ const readAccount = async (target: DropboxTarget): Promise<AccountContents> => {
         case "missing":
             return { type: "empty" };
         case "unreachable":
+            if (lacksPermission(legacy.error)) return { type: "missing-permission", error: legacy.error };
             return { type: "failed", message: describeError(UNREADABLE_ACCOUNT, legacy.error) };
         case "unusable":
             return { type: "failed", message: UNUSABLE_LEGACY_BACKUP + legacy.message };
@@ -132,6 +141,13 @@ const readAccount = async (target: DropboxTarget): Promise<AccountContents> => {
         }
     }
 };
+
+/**
+ * A grant's permissions are fixed when the user signs in, so Dropbox gives `missing_scope` every time. Any other
+ * refusal of a token that has just worked may pass.
+ */
+const lacksPermission = ({ error, detail }: ErrorResult) =>
+    error === "INVALID_AUTH" && detail?.startsWith("missing_scope") === true;
 
 type LinkReason = "user-asked" | "moving-old-link";
 
@@ -160,6 +176,10 @@ const askWhichCopyToKeep = async (target: DropboxTarget, copy: AccountCopy) => {
 
 export const connectAccount = async (target: DropboxTarget, reason: LinkReason): Promise<DropboxLinkOutcome> => {
     const account = await readAccount(target);
+    if (account.type === "missing-permission") {
+        const refused = reason === "moving-old-link" ? LEGACY_LINK_REFUSED : ACCOUNT_REFUSED;
+        return { type: "missing-permission", message: describeError(UNREADABLE_ACCOUNT, account.error, refused) };
+    }
     if (account.type === "failed" || account.type === "outdated") return account;
 
     const problemSinceReading = getLinkProblem();
@@ -202,6 +222,8 @@ const UNUSABLE_LEGACY_BACKUP = "The backup an earlier version of TopHat left in 
 
 const SIGN_IN_REFUSED = "Dropbox didn't accept the sign-in. Try linking the account again.";
 const ACCOUNT_REFUSED = "Dropbox refused the account: TopHat may not have permission to read and write its files.";
+export const LEGACY_LINK_REFUSED =
+    "Dropbox no longer accepts the link an earlier version of TopHat made. Link the account again to keep syncing.";
 
 /** With whatever Dropbox said after it, since `missing_scope/..` says far more than the sentence can */
 export const describeError = (lead: string, { error, detail }: ErrorResult, refused: string = ACCOUNT_REFUSED) => {
