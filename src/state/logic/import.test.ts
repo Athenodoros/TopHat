@@ -1,6 +1,5 @@
 /** @vitest-environment jsdom */
 
-import JSZip from "jszip";
 import { beforeEach, expect, test, vi } from "vitest";
 import { TopHatDispatch, TopHatStore } from "..";
 import { AppSlice } from "../app";
@@ -9,6 +8,7 @@ import { StubUserID } from "../data/types";
 import { handleJSONFileUpload, importData, readDataFile } from "./import";
 import { whileLinking } from "./storage/linking";
 import { CURRENT_GENERATION } from "./storage/migrations";
+import { writeZip } from "./zip.testing";
 
 vi.mock("./currencies", () => ({ updateSyncedCurrencies: vi.fn(async () => undefined) }));
 
@@ -25,21 +25,14 @@ const exportJSON = () => {
 };
 
 // jsdom's File doesn't implement text() or arrayBuffer()
-const fileWithContents = (name: string, contents: string | ArrayBuffer) => {
+const fileWithContents = (name: string, contents: string | Uint8Array) => {
     const file = new File([], name);
+    const bytes = typeof contents === "string" ? new TextEncoder().encode(contents) : contents;
     Object.defineProperties(file, {
-        text: { value: async () => (typeof contents === "string" ? contents : new TextDecoder().decode(contents)) },
-        arrayBuffer: {
-            value: async () => (typeof contents === "string" ? new TextEncoder().encode(contents).buffer : contents),
-        },
+        text: { value: async () => new TextDecoder().decode(bytes) },
+        arrayBuffer: { value: async () => bytes.buffer },
     });
     return file;
-};
-
-const zipWithFiles = async (files: Record<string, string>) => {
-    const zip = new JSZip();
-    Object.entries(files).forEach(([name, contents]) => zip.file(name, contents));
-    return zip.generateAsync({ type: "arraybuffer" });
 };
 
 test("reads a plain JSON export", async () => {
@@ -48,7 +41,7 @@ test("reads a plain JSON export", async () => {
 });
 
 test("reads a JSON file of any name from a ZIP", async () => {
-    const contents = await zipWithFiles({ "TopHat Data.json": exportJSON() });
+    const contents = writeZip({ "TopHat Data.json": exportJSON() });
 
     const data = await readDataFile(fileWithContents("backup.zip", contents));
     expect(data.user.entities[StubUserID]!.alphavantage).toBe("restored");
@@ -93,12 +86,17 @@ test("reads a list missing from an export as empty, as one from before it was ad
 });
 
 test("refuses a CSV export ZIP", async () => {
-    const contents = await zipWithFiles({ "account.csv": "id,name\n1,Cheque" });
+    const contents = writeZip({ "account.csv": "id,name\n1,Cheque" });
     await expect(readDataFile(fileWithContents("TopHat Data.zip", contents))).rejects.toThrow("CSV export");
 });
 
+test("refuses a ZIP which can't be read", async () => {
+    const contents = writeZip({ "data.json": exportJSON() }).slice(0, 100);
+    await expect(readDataFile(fileWithContents("data.zip", contents))).rejects.toThrow("ZIP is damaged");
+});
+
 test("refuses a ZIP with more than one JSON file", async () => {
-    const contents = await zipWithFiles({ "data.json": exportJSON(), "other.json": exportJSON() });
+    const contents = writeZip({ "data.json": exportJSON(), "other.json": exportJSON() });
     await expect(readDataFile(fileWithContents("data.zip", contents))).rejects.toThrow("more than one");
 });
 

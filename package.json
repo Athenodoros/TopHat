@@ -16,7 +16,6 @@
         "@reduxjs/toolkit": "^1.9.2",
         "chroma-js": "^2.1.2",
         "fflate": "^0.7.4",
-        "jszip": "^3.10.1",
         "lodash-es": "^4.17.21",
         "luxon": "^3.2.1",
         "papaparse": "^5.3.1",
