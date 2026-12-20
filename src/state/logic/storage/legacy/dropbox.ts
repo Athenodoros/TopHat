@@ -6,8 +6,7 @@
 
 import JSZip from "jszip";
 import { DropboxTarget, ErrorResult } from "personal-storage-wrapper";
-import type { DataState, ListDataState } from "../../../data";
-import { DataKeys } from "../../../data/types";
+import { ListDataState, toListDataState } from "../../../data";
 import { parseDataJSON } from "../../import";
 
 export const LEGACY_DROPBOX_PATH = "/data.zip";
@@ -30,18 +29,10 @@ export const readLegacyDropboxBackup = async (target: DropboxTarget): Promise<Le
         const json = (await JSZip.loadAsync(file.value.buffer)).file(LEGACY_DROPBOX_FILE);
         if (json === null) return { type: "missing" };
 
-        const value = toLists(parseDataJSON(await json.async("string")));
+        // A list added since the backup was written loads as empty, as from the store
+        const value = toListDataState(parseDataJSON(await json.async("string")));
         return { type: "backup", value, savedAt: file.value.timestamp };
     } catch (error) {
         return { type: "unusable", message: (error instanceof Error && error.message) || String(error) };
     }
 };
-
-/** A table added since the backup was written is left out, and so loads as empty, as from the store */
-const toLists = (data: Partial<DataState>) =>
-    Object.fromEntries(
-        DataKeys.flatMap((key) => {
-            const table = data[key];
-            return table ? [[key, table.ids.map((id) => table.entities[id])]] : [];
-        })
-    ) as unknown as ListDataState;

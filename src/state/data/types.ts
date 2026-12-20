@@ -191,7 +191,7 @@ export interface DropboxSpec {
     email: string;
 }
 export interface User {
-    // Just for dexie compatibility, this is actually a singleton - always equal to DBUserID;
+    // A one-row entity list like the others, so this is always StubUserID
     id: ID;
 
     // Internal state for potential migrations

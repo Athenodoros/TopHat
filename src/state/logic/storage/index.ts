@@ -426,7 +426,7 @@ export const getSyncs = () => openedStore?.getSyncs() ?? NO_SYNCS;
 export const useSyncs = () => useSyncExternalStore(subscribeToSyncs, getSyncs);
 
 /** Calls `listener` whenever `getSyncs` changes, from the store opening on */
-export const subscribeToSyncs = (listener: () => void) => {
+const subscribeToSyncs = (listener: () => void) => {
     syncsListeners.add(listener);
     return () => void syncsListeners.delete(listener);
 };

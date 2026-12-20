@@ -19,7 +19,7 @@ export const DROPBOX_FILE = "/data.json.gz";
 export const LEGACY_DROPBOX_FILE = "/data.zip";
 
 export const ACCOUNT = { account_id: "dbid:test-account", email: "user@example.com", name: { display_name: "A User" } };
-export const AUTH_CODE = "test-auth-code";
+const AUTH_CODE = "test-auth-code";
 export const REFRESH_TOKEN = "test-refresh-token";
 
 interface StoredFile {
@@ -34,7 +34,7 @@ interface FakeResponse {
     arrayBuffer: () => Promise<ArrayBuffer>;
 }
 
-export class FakeDropbox {
+class FakeDropbox {
     files = new Map<string, StoredFile>();
     /** Every upload TopHat made to the synced file, in order */
     uploads: Uint8Array[] = [];

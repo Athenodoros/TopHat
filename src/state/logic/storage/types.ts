@@ -48,7 +48,7 @@ export interface CopySummary {
     transactions: number;
     /** The date of the latest transaction, as an SDate */
     latestTransaction: string | null;
-    /** When the data was last changed, from the undo history, which only goes back thirty days */
+    /** When the data was last changed, from the undo history */
     lastChanged: string | null;
     isDemo: boolean;
     /** Whether it holds anything of the user's own, rather than only the tutorial or the demo */

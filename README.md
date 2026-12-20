@@ -8,7 +8,7 @@ TopHat is an offline-first personal finances app. It is designed to let users ma
 
 It's a web app served by GitHub Pages, with no backend service.
 
-The frontend is a Single Page App bootstrapped with Create-React-App, built using Typescript/React/Redux and some other common libraries (primarily [Victory Charts](https://formidable.com/open-source/victory/) and [Material-UI](https://mui.com/)). It uses a Service Worker for offline behaviour, and IndexedDB (via dexie.js) for storage.
+The frontend is a Single Page App built with Vite and Typescript/React/Redux and some other common libraries (primarily [Victory Charts](https://formidable.com/open-source/victory/) and [Material-UI](https://mui.com/)). It uses a Service Worker for offline behaviour, and stores data in IndexedDB, optionally synced to the user's Dropbox, through [personal-storage-wrapper](https://github.com/Athenodoros/personal-storage-wrapper).
 
 ### Why have you done this?
 
