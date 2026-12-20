@@ -7,6 +7,7 @@ import { AppSlice } from "../app";
 import { DataSlice } from "../data";
 import { StubUserID } from "../data/types";
 import { handleJSONFileUpload, importData, readDataFile } from "./import";
+import { whileLinking } from "./storage/linking";
 import { CURRENT_GENERATION } from "./storage/migrations";
 
 vi.mock("./currencies", () => ({ updateSyncedCurrencies: vi.fn(async () => undefined) }));
@@ -112,5 +113,18 @@ test("ignores a tutorial drop while a file is already being read", async () => {
     expect(TopHatStore.getState().app.jsonImport).toEqual({ type: "loading" });
 
     await first;
+    expect(TopHatStore.getState().app.jsonImport.type).toBe("loaded");
+});
+
+test("ignores a tutorial file while Dropbox is being linked", async () => {
+    let finishLinking = () => {};
+    const linking = whileLinking(() => new Promise<void>((resolve) => (finishLinking = resolve)));
+
+    await handleJSONFileUpload([fileWithContents("TopHat Data.json", exportJSON())]);
+    expect(TopHatStore.getState().app.jsonImport).toEqual({ type: "idle" });
+
+    finishLinking();
+    await linking;
+    await handleJSONFileUpload([fileWithContents("TopHat Data.json", exportJSON())]);
     expect(TopHatStore.getState().app.jsonImport.type).toBe("loaded");
 });

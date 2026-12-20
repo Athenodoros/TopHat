@@ -1,10 +1,9 @@
 import { CheckCircle, CloudOff, Warning } from "@mui/icons-material";
 import { Alert, Button, Card, CircularProgress, Typography } from "@mui/material";
-import { Box } from "@mui/system";
+import { Box, SxProps } from "@mui/system";
 import type { SyncStatus } from "personal-storage-wrapper";
-import React, { useEffect, useRef, useState } from "react";
-import { PopupAlert, setPopupAlert } from "../../app/popups";
-import { updateAndReload } from "../../app/update";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { setPopupAlert } from "../../app/popups";
 import { assertNever } from "../../shared/data";
 import { TopHatDispatch } from "../../state";
 import { DataSlice } from "../../state/data";
@@ -17,11 +16,12 @@ import {
     findDropboxSync,
     linkDropboxAccount,
     unlinkDropbox,
-    useIsLinkingDropbox,
 } from "../../state/logic/storage/dropbox";
 import { moveLegacyDropboxLink } from "../../state/logic/storage/legacy/dropbox-link";
+import { useIsLinkingDropbox } from "../../state/logic/storage/linking";
 import { Greys, Intents } from "../../styles/colours";
 import DropboxLogo from "./dropbox.svg";
+import { LinkProblem, reportLinkOutcome } from "./link-outcome";
 import { SettingsDialogContents, SettingsDialogDivider, SettingsDialogPage } from "./shared";
 
 export const DialogStorageContents: React.FC = () => {
@@ -30,33 +30,15 @@ export const DialogStorageContents: React.FC = () => {
 
     const [changing, setChanging] = useState(false);
     const isLinking = useIsLinkingDropbox();
-    const [problem, setProblem] = useState<Problem | null>(null);
-
-    const isOpen = useRef(false);
-    useEffect(() => {
-        isOpen.current = true;
-        return () => void (isOpen.current = false);
-    }, []);
-
-    // Signing in and reading the account take a while, and the settings may be closed by the time they fail
-    const showProblem = (problem: Problem) =>
-        isOpen.current ? setProblem(problem) : setPopupAlert({ ...problem, severity: "error", duration: null });
+    const { problem, clearProblem, showProblem, showOutcome } = useLinkOutcome();
 
     // Called in the click itself, since Safari only allows the sign-in popup then
     const runChange = (change: () => Promise<void>) => {
-        setProblem(null);
+        clearProblem();
         setChanging(true);
         change()
             .catch((error: unknown) => showProblem({ message: error instanceof Error ? error.message : String(error) }))
             .finally(() => setChanging(false));
-    };
-    const showOutcome = (outcome: DropboxLinkOutcome) => {
-        if (outcome.type === "failed" || outcome.type === "missing-permission")
-            return showProblem({ message: outcome.message });
-        if (outcome.type === "outdated") return showProblem(OUTDATED_PROBLEM);
-        if (outcome.type !== "linked") return setPopupAlert(LINK_ALERTS[outcome.type]);
-
-        setPopupAlert(LINK_ALERTS[outcome.isInStep ? outcome.kept : "not-in-step"]);
     };
     const link = () => runChange(async () => showOutcome(await linkDropboxAccount()));
     const moveLegacyLink = () =>
@@ -76,19 +58,7 @@ export const DialogStorageContents: React.FC = () => {
             <SettingsDialogDivider />
             <SettingsDialogContents>
                 {problem ? (
-                    <Alert
-                        severity="error"
-                        sx={{ margin: "10px 50px 0 50px", flexShrink: 0 }}
-                        action={
-                            problem.action ? (
-                                <Button color="inherit" size="small" onClick={problem.action.callback}>
-                                    {problem.action.name}
-                                </Button>
-                            ) : undefined
-                        }
-                    >
-                        {problem.message}
-                    </Alert>
+                    <LinkProblemAlert problem={problem} sx={{ margin: "10px 50px 0 50px", flexShrink: 0 }} />
                 ) : undefined}
                 <Card
                     sx={{
@@ -130,21 +100,52 @@ export const DialogStorageContents: React.FC = () => {
     );
 };
 
-type Problem = Pick<PopupAlert, "message" | "action">;
+/**
+ * Shows how linking went: a problem beside whatever started it, or a snack once it is gone, since signing in and
+ * reading the account take a while
+ */
+export const useLinkOutcome = () => {
+    const [problem, setProblem] = useState<LinkProblem | null>(null);
 
-const OUTDATED_PROBLEM: Problem = {
-    message: "This Dropbox account holds data from a newer version of TopHat. Update TopHat, then link it again.",
-    action: { name: "Update", callback: updateAndReload },
+    const isShown = useRef(false);
+    useEffect(() => {
+        isShown.current = true;
+        return () => void (isShown.current = false);
+    }, []);
+
+    const showProblem = useCallback(
+        (problem: LinkProblem) =>
+            isShown.current ? setProblem(problem) : setPopupAlert({ ...problem, severity: "error", duration: null }),
+        []
+    );
+    const showOutcome = useCallback(
+        (outcome: DropboxLinkOutcome) => {
+            const report = reportLinkOutcome(outcome);
+            if (report.type === "problem") showProblem(report.problem);
+            else setPopupAlert(report.alert);
+        },
+        [showProblem]
+    );
+    const clearProblem = useCallback(() => setProblem(null), []);
+
+    return { problem, clearProblem, showProblem, showOutcome };
 };
 
-const LINK_ALERTS = {
-    "sign-in-cancelled": { message: "Dropbox sign-in was cancelled, or the popup was blocked.", severity: "warning" },
-    "declined-to-choose": { message: "Dropbox not linked. Nothing has been changed.", severity: "info" },
-    "linked-in-another-tab": { message: "Dropbox was linked in another tab.", severity: "info" },
-    browser: { message: "Dropbox linked, and syncing.", severity: "success" },
-    dropbox: { message: "Dropbox linked, and the data in it loaded.", severity: "success" },
-    "not-in-step": { message: "Dropbox linked, but your data hasn't reached it yet.", severity: "warning" },
-} as const;
+export const LinkProblemAlert: React.FC<{ problem: LinkProblem; sx?: SxProps }> = ({ problem, sx }) => (
+    <Alert
+        severity="error"
+        sx={sx}
+        action={
+            problem.action ? (
+                <Button color="inherit" size="small" onClick={problem.action.callback}>
+                    {problem.action.name}
+                </Button>
+            ) : undefined
+        }
+    >
+        {problem.message}
+    </Alert>
+);
 
 const clearLegacyLink = () => TopHatDispatch(DataSlice.actions.clearLegacyDropboxLink({ expired: false }));
 

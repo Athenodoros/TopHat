@@ -16,9 +16,9 @@ import {
     findDropboxSync,
     LEGACY_LINK_REFUSED,
     UNREADABLE_ACCOUNT,
-    whileLinking,
 } from "../dropbox";
 import { getRemoteChangeProblem, getSyncs } from "../index";
+import { whileLinking } from "../linking";
 
 /**
  * Says in this browser, rather than in the synced data, that the user was asked which copy to keep and chose not

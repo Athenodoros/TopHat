@@ -5,6 +5,7 @@ import { AppSlice, JSONImportStatus } from "../../state/app";
 import { DataSlice, DataState } from "../../state/data";
 import { updateSyncedCurrencies } from "../../state/logic/currencies";
 import { StubUserID } from "../data/types";
+import { isLinkingDropbox } from "./storage/linking";
 import { CURRENT_GENERATION, handleMigrationsAndUpdates } from "./storage/migrations";
 
 export const importJSONData = (file: string) => importData(JSON.parse(file) as DataState);
@@ -61,7 +62,8 @@ export const parseDataJSON = (contents: string): DataState => {
 
 /** Read a file dropped on or chosen from the tutorial, recording it in the app state for the tutorial to import. */
 export const handleJSONFileUpload = async (files: File[]) => {
-    if (TopHatStore.getState().app.jsonImport.type === "loading") return;
+    // Linking Dropbox may replace the data with the account's, so a file arriving meanwhile is ignored
+    if (isLinkingDropbox() || TopHatStore.getState().app.jsonImport.type === "loading") return;
 
     if (files.length !== 1) {
         setJSONImportStatus({ type: "error", message: "Choose a single TopHat JSON export, or a ZIP containing one." });

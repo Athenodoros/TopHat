@@ -1,15 +1,19 @@
 import styled from "@emotion/styled";
 import { Camera, CloudUploadOutlined, PhonelinkErase, SettingsBackupRestore } from "@mui/icons-material";
-import { Alert, Button, Card, CircularProgress, Dialog, Link, Typography } from "@mui/material";
+import { Alert, Button, Card, CircularProgress, Dialog, Link, SvgIcon, SvgIconProps, Typography } from "@mui/material";
 import { alpha, Box } from "@mui/system";
 import { useCallback, useContext, useEffect, useState } from "react";
 import { NonIdealState } from "../components/display/NonIdealState";
+import { LinkProblemAlert, useLinkOutcome } from "../dialog/settings/storage";
 import { TopHatDispatch } from "../state";
 import { AppSlice, JSONImportStatus } from "../state/app";
 import { DataSlice, DataState } from "../state/data";
 import { useUserData } from "../state/data/hooks";
 import { importData } from "../state/logic/import";
 import { initialiseDemoData } from "../state/logic/startup";
+import { useSyncs } from "../state/logic/storage";
+import { findDropboxSync, linkDropboxAccount } from "../state/logic/storage/dropbox";
+import { useIsLinkingDropbox } from "../state/logic/storage/linking";
 import { isAppRunning } from "../state/logic/storage/types";
 import { useSelector } from "../state/shared/hooks";
 import { AppColours, WHITE } from "../styles/colours";
@@ -21,6 +25,7 @@ export const TopHatTutorial: React.FC = () => {
     const open = useUserData((user) => user.tutorial);
     const storage = useSelector((state) => state.app.storage);
     const running = isAppRunning(storage);
+    const dropbox = findDropboxSync(useSyncs());
 
     // While the tutorial is up, a file dropped anywhere is a backup to import rather than a statement
     const { isDragActive, openFileDialog, setFileImportHandler } = useContext(FileHandlerContext);
@@ -44,6 +49,10 @@ export const TopHatTutorial: React.FC = () => {
         resetJSONImportStatus();
     }, []);
     const showImport = useCallback(() => setPage("import"), []);
+    // A file dropped on the welcome page moves to the import page, which then stays until Back is pressed
+    useEffect(() => {
+        if (jsonImportStatus.type !== "idle") setPage("import");
+    }, [jsonImportStatus.type]);
 
     const [width, setWidth] = useState(9001);
     useEffect(() => {
@@ -75,12 +84,17 @@ export const TopHatTutorial: React.FC = () => {
             // the DOM, so a portalled dialog would end the drag highlight as soon as the file reached it
             disablePortal={true}
         >
-            {/* A file dropped on the welcome page moves to the import page, to show its progress */}
+            {/* The status check shows a dropped file's progress from the render it arrives in */}
             {page === "welcome" && jsonImportStatus.type === "idle" ? (
-                <TutorialWelcomeContents storageUnavailable={storage.type === "unavailable"} onImport={showImport} />
+                <TutorialWelcomeContents
+                    // Once Dropbox is linked, what is entered is saved there, and a notification says it is the only copy
+                    storageUnavailable={storage.type === "unavailable" && !dropbox}
+                    onImport={showImport}
+                />
             ) : (
                 <TutorialImportContents
                     status={jsonImportStatus}
+                    dropbox={dropbox?.target.user}
                     isDragActive={isDragActive}
                     onChooseFile={openFileDialog}
                     onBack={showWelcome}
@@ -163,7 +177,7 @@ const TutorialWelcomeContents: React.FC<{ storageUnavailable: boolean; onImport:
                 {storageUnavailable ? (
                     <Typography variant="body2" color="error" sx={{ marginTop: 16 }}>
                         TopHat cannot save data in this browser, so anything entered will be lost when this page is
-                        closed.
+                        closed, unless it is synced to Dropbox: connect an account under Import Data.
                     </Typography>
                 ) : undefined}
             </Box>
@@ -198,10 +212,11 @@ const TutorialWelcomeContents: React.FC<{ storageUnavailable: boolean; onImport:
 
 const TutorialImportContents: React.FC<{
     status: JSONImportStatus;
+    dropbox: DropboxAccount | undefined;
     isDragActive: boolean;
     onChooseFile: () => void;
     onBack: () => void;
-}> = ({ status, isDragActive, onChooseFile, onBack }) => {
+}> = ({ status, dropbox, isDragActive: isDragOver, onChooseFile, onBack }) => {
     const loading = status.type === "loading";
     const importLoadedData = useCallback(() => {
         if (status.type !== "loaded") return;
@@ -209,6 +224,25 @@ const TutorialImportContents: React.FC<{
         importData(status.data);
         resetJSONImportStatus();
     }, [status]);
+
+    // A file and a Dropbox account would each replace the data, so only one can be under way at a time
+    const isLinking = useIsLinkingDropbox();
+    const isDragActive = isDragOver && !isLinking; // Files are ignored while linking
+    const { problem, clearProblem, showProblem, showOutcome } = useLinkOutcome();
+    useEffect(() => {
+        if (status.type !== "idle") clearProblem();
+    }, [status.type, clearProblem]);
+
+    // Called in the click itself, since Safari only allows the sign-in popup then
+    const connectDropbox = () => {
+        clearProblem();
+        if (status.type === "error") resetJSONImportStatus();
+        linkDropboxAccount()
+            .then(showOutcome)
+            .catch((error: unknown) =>
+                showProblem({ message: error instanceof Error ? error.message : String(error) })
+            );
+    };
 
     return (
         <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", minHeight: 0 }}>
@@ -229,13 +263,7 @@ const TutorialImportContents: React.FC<{
                 <Card
                     variant="outlined"
                     sx={{
-                        width: 290,
-                        padding: 24,
-                        display: "flex",
-                        flexDirection: "column",
-                        alignItems: "center",
-                        textAlign: "center",
-                        borderColor: AppColours.summary.main,
+                        ...ImportCardSx,
                         transition: "box-shadow 150ms, background-color 150ms",
                         // The tint stays from the drag through to the dropped file being ready to import
                         backgroundColor:
@@ -272,7 +300,7 @@ const TutorialImportContents: React.FC<{
                             Import Data
                         </Button>
                     ) : (
-                        <Button color="app" variant="outlined" onClick={onChooseFile} disabled={loading}>
+                        <Button color="app" variant="outlined" onClick={onChooseFile} disabled={loading || isLinking}>
                             {/* The label keeps its space while loading, so the button (and card) don't change size */}
                             <Box component="span" sx={{ visibility: loading ? "hidden" : undefined }}>
                                 Choose File
@@ -286,20 +314,83 @@ const TutorialImportContents: React.FC<{
                         </Button>
                     )}
                 </Card>
+                <TutorialDropboxCard
+                    account={dropbox}
+                    isLinking={isLinking}
+                    disabled={loading || status.type === "loaded"}
+                    onConnect={connectDropbox}
+                />
             </Box>
             {status.type === "error" ? (
                 <Alert severity="error" sx={{ marginTop: 20, maxWidth: 500 }}>
                     {status.message}
                 </Alert>
             ) : undefined}
+            {problem ? <LinkProblemAlert problem={problem} sx={{ marginTop: 20, maxWidth: 500 }} /> : undefined}
             <Box sx={{ flex: "1 1 30px" }} />
-            <Button color="app" onClick={onBack} disabled={loading} sx={{ height: 40 }}>
+            <Button color="app" onClick={onBack} disabled={loading || isLinking} sx={{ height: 40 }}>
                 Back to Welcome
             </Button>
             <Box sx={{ flex: "1 1 30px" }} />
         </Box>
     );
 };
+
+type DropboxAccount = { name: string; email: string };
+
+const TutorialDropboxCard: React.FC<{
+    account: DropboxAccount | undefined;
+    isLinking: boolean;
+    disabled: boolean;
+    onConnect: () => void;
+}> = ({ account, isLinking, disabled, onConnect }) => (
+    <Card variant="outlined" sx={ImportCardSx}>
+        <DropboxIcon sx={{ width: 36, height: 36, marginBottom: 6 }} />
+        <Typography variant="h6" sx={{ overflowWrap: "anywhere" }}>
+            {account ? account.name : "Connect to Dropbox"}
+        </Typography>
+        <Typography variant="body2" sx={{ margin: "8px 0 16px" }}>
+            {account ? (
+                <>
+                    <Box component="span" sx={{ overflowWrap: "anywhere" }}>
+                        {account.email}
+                    </Box>
+                    <br />
+                    TopHat saves your data to this account.
+                </>
+            ) : (
+                "Load your data from Dropbox, and keep it in sync."
+            )}
+        </Typography>
+        {account ? undefined : (
+            <Button color="app" variant="outlined" onClick={onConnect} disabled={disabled || isLinking}>
+                <Box component="span" sx={{ visibility: isLinking ? "hidden" : undefined }}>
+                    Connect
+                </Box>
+                {isLinking ? (
+                    <CircularProgress size={20} sx={{ position: "absolute", color: AppColours.summary.main }} />
+                ) : undefined}
+            </Button>
+        )}
+    </Card>
+);
+
+/** Dropbox's mark, from the logo storage settings shows */
+const DropboxIcon: React.FC<{ sx: SvgIconProps["sx"] }> = ({ sx }) => (
+    <SvgIcon viewBox="0 -5.65 75.1 75.1" htmlColor="#0061FF" sx={sx}>
+        <path d="M37.6,12L18.8,24l18.8,12L18.8,48L0,35.9l18.8-12L0,12L18.8,0L37.6,12z M18.7,51.8l18.8-12l18.8,12l-18.8,12L18.7,51.8z M37.6,35.9l18.8-12L37.6,12L56.3,0l18.8,12L56.3,24l18.8,12L56.3,48L37.6,35.9z" />
+    </SvgIcon>
+);
+
+const ImportCardSx = {
+    width: 290,
+    padding: 24,
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    textAlign: "center",
+    borderColor: AppColours.summary.main,
+} as const;
 
 const closeTutorial = () => TopHatDispatch(DataSlice.actions.updateUserPartial({ tutorial: false }));
 const resetJSONImportStatus = () => TopHatDispatch(AppSlice.actions.setJSONImportStatus({ type: "idle" }));
