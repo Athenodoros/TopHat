@@ -33,7 +33,7 @@ export const moveLegacyDropboxLinkOnBoot = async () => {
         if (localStorage.getItem(DECLINED_KEY) !== null) return;
 
         const outcome = await moveLegacyDropboxLink();
-        if (outcome.type === "failed" || outcome.type === "refused" || outcome.type === "outdated")
+        if (outcome.type === "failed" || outcome.type === "missing-permission" || outcome.type === "outdated")
             console.error(MOVE_FAILED, outcome);
     } catch (error) {
         console.error(MOVE_FAILED, error);
@@ -59,7 +59,7 @@ export const moveLegacyDropboxLink = (): Promise<DropboxLinkOutcome | { type: "n
             const outcome = await connectAccount(target.value, "moving-old-link");
             if (outcome.type === "declined-to-choose") localStorage.setItem(DECLINED_KEY, "true");
             // An earlier version only ever wrote to the account, so the link it made may have no permission to read
-            if (outcome.type === "refused") clearLink({ expired: true });
+            if (outcome.type === "missing-permission") clearLink({ expired: true });
             return outcome;
         }
 

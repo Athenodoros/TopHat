@@ -51,6 +51,8 @@ export class FakeDropbox {
 
     /** API routes that answer as though the app's grant lacked the scope they need */
     missingScope = new Set<string>();
+    /** API routes that refuse every access token, however new, as Dropbox might while something is wrong at its end */
+    refusingAccessTokens = new Set<string>();
 
     private held: { route: string; released: Promise<void>; onRequest: () => void } | null = null;
 
@@ -65,6 +67,7 @@ export class FakeDropbox {
         this.code = AUTH_CODE;
         this.codeRefused = false;
         this.missingScope.clear();
+        this.refusingAccessTokens.clear();
         this.held = null;
         this.lastWrite = 0; // A test that moved time on would otherwise leave this ahead of the next one's clock
         setOnline(true);
@@ -136,7 +139,7 @@ export class FakeDropbox {
         if (route === "oauth2/token") return this.token(url.searchParams);
 
         const access = String((init.headers as Record<string, string>)?.authorization ?? "").replace("Bearer ", "");
-        if (!this.accessTokens.has(access))
+        if (!this.accessTokens.has(access) || this.refusingAccessTokens.has(route))
             return respond(401, {
                 error_summary: "invalid_access_token/..",
                 error: { ".tag": "invalid_access_token" },
