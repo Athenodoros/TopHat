@@ -625,6 +625,18 @@ export function refreshCaches(state: Draft<DataState>) {
     updateCategoryTransactionDates(state);
 }
 
+const HISTORY_KEPT_FOR = { days: 30 };
+
+/**
+ * Old changes only leave the history as a new one joins it, never as a value loads: a value loaded and
+ * not yet changed stays as it was stored, which the copy choosers' "last changed" dates rely on
+ */
+const addToHistory = (history: EntityState<PatchGroup>, patch: PatchGroup) => {
+    const oldestKept = getNow().minus(HISTORY_KEPT_FOR);
+    const tooOld = history.ids.filter((id) => DateTime.fromISO(history.entities[id]!.date) < oldestKept);
+    return PatchAdapter.addOne(PatchAdapter.removeMany(history, tooOld), patch);
+};
+
 export type DataUpdateListener = (previous: DataState | undefined, next: DataState) => void;
 const listeners: DataUpdateListener[] = [];
 const oldReducer = DataSlice.reducer; // Separate assignment to prevent infinite recursion
@@ -651,12 +663,8 @@ DataSlice.reducer = (state: DataState | undefined, action: AnyAction) => {
     };
     // The adapter makes new copies of what it changes, so the history itself is never copied whole
     let patches = rawNewState.patches ?? PatchAdapter.getInitialState();
-    patches = PatchAdapter.removeMany(
-        patches,
-        patches.ids.filter((id) => DateTime.fromISO(patches.entities[id]!.date).diffNow("days").days > 30)
-    );
     if (patch.patches.length !== 0 && !rewindDisplaySpec?.suppressPatch) {
-        patches = PatchAdapter.addOne(patches, patch);
+        patches = addToHistory(patches, patch);
     }
     const newState = { ...rawNewState, patches };
 
