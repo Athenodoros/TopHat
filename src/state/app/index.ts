@@ -101,12 +101,6 @@ export const AppSlice = createSlice({
             if (state.page.id !== "account") state.page = DefaultPages["account"];
             state.page.table.filters.statement = [payload];
         },
-        setAccountPagePartial: (state, { payload }: PayloadAction<Partial<AccountPageState>>) => {
-            state.page = {
-                ...(state.page.id === "account" ? state.page : DefaultPages["account"]),
-                ...payload,
-            };
-        },
         setTransactionsPagePartial: (state, { payload }: PayloadAction<Partial<TransactionsPageState>>) => {
             state.page = {
                 ...(state.page.id === "transactions" ? state.page : DefaultPages["transactions"]),

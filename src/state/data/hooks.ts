@@ -1,4 +1,3 @@
-import { Dictionary } from "@reduxjs/toolkit";
 import { identity, last } from "lodash";
 import { useCallback } from "react";
 import { shallowEqual } from "react-redux";
@@ -75,7 +74,6 @@ export const useAllInstitutions = () =>
 
 export const useTransactionIDs = () => useSelector((state) => state.data.transaction.ids);
 export const useTransactionMap = () => useSelector((state) => state.data.transaction.entities);
-export const useTransactionByID = (id: ID) => useSelector((state) => state.data.transaction.entities[id]!);
 
 export function useStatementByID(id: ID): Statement;
 export function useStatementByID(id: ID | undefined): Statement | undefined;
@@ -101,15 +99,9 @@ export function useObjectByID<Type extends BasicObjectName>(type: Type, id?: ID)
     return useSelector((state) => state.data[type].entities[id as ID] as BasicObjectType[Type] | undefined);
 }
 
-export const useAllRules = () =>
-    useSelector((state) => state.data.rule.ids.map((id) => state.data.rule.entities[id]!), shallowEqual);
-
 export const useAllPatches = () =>
     useSelector((state) => state.data.patches.ids.map((id) => state.data.patches.entities[id]!), shallowEqual);
 
-export const useObjectIDs = <T extends BasicObjectName>(type: T) => useSelector((state) => state.data[type].ids);
-export const useObjectMap = <T extends BasicObjectName>(type: T) =>
-    useSelector((state) => state.data[type].entities as Dictionary<BasicObjectType[T]>);
 export const useAllObjects = <T extends BasicObjectName>(type: T) =>
     useSelector(
         (state) => state.data[type].ids.map((id) => state.data[type].entities[id]! as BasicObjectType[T]),

@@ -513,11 +513,6 @@ export const DataSlice = createSlice({
 
             rewindDisplaySpec = { message: "Rule order updated!", suppressSnack: true };
         },
-        createStatements: (state: DataState, { payload }: PayloadAction<Statement[]>) => {
-            adapters.statement.addMany(state.statement, payload);
-
-            rewindDisplaySpec = { message: "Statements created!", suppressSnack: true };
-        },
 
         // Notifications
         updateNotificationState: (
