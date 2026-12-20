@@ -305,19 +305,21 @@ describe("Linking an account", () => {
         [
             "a code it won't exchange",
             () => (dropbox.codeRefused = true),
+            "failed",
             /could not sign in to Dropbox\. Dropbox didn't accept the sign-in.*code doesn't exist or has expired/,
         ],
         [
             "a missing permission",
             () => dropbox.missingScope.add("files/get_metadata"),
+            "refused",
             /Dropbox refused the account.*missing_scope/,
         ],
-    ])("links nothing, and says what Dropbox said, given %s", async (_, setUp, message) => {
+    ])("links nothing, and says what Dropbox said, given %s", async (_, setUp, type, message) => {
         setUp();
 
         const { outcome } = await bootAndLink();
 
-        expect(outcome).toEqual({ type: "failed", message: expect.stringMatching(message) });
+        expect(outcome).toEqual({ type, message: expect.stringMatching(message) });
         expect(readSavedTargetTypes()).toEqual(["indexeddb"]);
     });
 
@@ -901,6 +903,41 @@ describe("The link an earlier version made", () => {
         await vi.waitFor(() => expect(dropbox.readValue()?.notification).toEqual([]));
     });
 
+    /** An earlier version only ever wrote to the account, so Dropbox may not have given the link it made permission to read */
+    test.each([
+        ["finding the file TopHat syncs to", "files/get_metadata", () => dropbox.putValue(withReference("DROPBOX"))],
+        ["downloading the file TopHat syncs to", "files/download", () => dropbox.putValue(withReference("DROPBOX"))],
+        ["downloading the backup", "files/download", () => dropbox.putLegacyBackup(withReference("LAST BACKUP"))],
+    ])(
+        "is removed, and the user asked to link the account again, when Dropbox won't let it read the account: %s",
+        async (_, route, putFile) => {
+            await putFile();
+            const before = new Map(dropbox.files);
+            await writeToStore({
+                ...withReference("BROWSER"),
+                user: [{ ...getSavedData().user[0], dropbox: LegacyLink }],
+            });
+            dropbox.missingScope.add(route);
+
+            const tab = await bootTopHat();
+            const { DROPBOX_LINK_EXPIRED_NOTIFICATION_ID } = await getNotifications();
+
+            expect(getDropboxSync(tab)).toBeUndefined();
+            expect(tab.data().user.entities[0]!.dropbox).toBeUndefined();
+            expect(tab.data().notification.entities[DROPBOX_LINK_EXPIRED_NOTIFICATION_ID]).toBeDefined();
+            await vi.waitFor(async () => expect((await readFromStore())!.user[0]).not.toHaveProperty("dropbox"));
+            expect(dropbox.files).toEqual(before);
+
+            // Signing in again gives TopHat the permission it now asks for
+            dropbox.missingScope.clear();
+            const linked = (await getDropbox()).linkDropboxAccount();
+            await (await waitForChoice(tab)).keep("browser");
+            expect(await settle(linked)).toEqual({ type: "linked", kept: "browser", isInStep: true });
+            expect(getReference(dropbox.readValue())).toBe("BROWSER");
+            expect(tab.data().notification.entities[DROPBOX_LINK_EXPIRED_NOTIFICATION_ID]).toBeUndefined();
+        }
+    );
+
     test.each(["files/get_metadata", "files/upload"])(
         "isn't lost when the page is closed while it is being moved, waiting on %s",
         async (route) => {
@@ -1019,6 +1056,24 @@ describe("The link an earlier version made", () => {
                 type: "failed",
                 message: expect.stringContaining("no longer accepts the link"),
             });
+        });
+
+        test("says the link can't be used, and removes it, when Dropbox won't let it read the account", async () => {
+            const declined = await bootToChoice();
+            declined.choice.decline();
+            await settle(declined.booted);
+            closeOpenManagers();
+
+            dropbox.missingScope.add("files/get_metadata");
+            const tab = await bootTopHat();
+            const { moveLegacyDropboxLink } = await import("./legacy/dropbox-link");
+            expect(await settle(moveLegacyDropboxLink())).toEqual({
+                type: "refused",
+                message: expect.stringMatching(/no longer accepts the link.*missing_scope/),
+            });
+            expect(tab.data().user.entities[0]!.dropbox).toBeUndefined();
+            expect(getDropboxSync(tab)).toBeUndefined();
+            expect(getReference(dropbox.readValue())).toBe("DROPBOX");
         });
 
         test.each(["browser", "remote"] as const)(

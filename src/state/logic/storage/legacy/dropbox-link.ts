@@ -14,6 +14,7 @@ import {
     DROPBOX_PATH,
     DropboxLinkOutcome,
     findDropboxSync,
+    LEGACY_LINK_REFUSED,
     UNREADABLE_ACCOUNT,
     whileLinking,
 } from "../dropbox";
@@ -32,7 +33,8 @@ export const moveLegacyDropboxLinkOnBoot = async () => {
         if (localStorage.getItem(DECLINED_KEY) !== null) return;
 
         const outcome = await moveLegacyDropboxLink();
-        if (outcome.type === "failed" || outcome.type === "outdated") console.error(MOVE_FAILED, outcome);
+        if (outcome.type === "failed" || outcome.type === "refused" || outcome.type === "outdated")
+            console.error(MOVE_FAILED, outcome);
     } catch (error) {
         console.error(MOVE_FAILED, error);
     }
@@ -56,17 +58,17 @@ export const moveLegacyDropboxLink = (): Promise<DropboxLinkOutcome | { type: "n
         if (target.type === "value") {
             const outcome = await connectAccount(target.value, "moving-old-link");
             if (outcome.type === "declined-to-choose") localStorage.setItem(DECLINED_KEY, "true");
+            // An earlier version only ever wrote to the account, so the link it made may have no permission to read
+            if (outcome.type === "refused") clearLink({ expired: true });
             return outcome;
         }
 
         if (target.error === "INVALID_AUTH") clearLink({ expired: true });
-        return { type: "failed", message: describeError(UNREADABLE_ACCOUNT, target, LINK_REFUSED) };
+        return { type: "failed", message: describeError(UNREADABLE_ACCOUNT, target, LEGACY_LINK_REFUSED) };
     });
 
 const getLink = () => TopHatStore.getState().data.user.entities[StubUserID]?.dropbox;
 
 const clearLink = (payload: { expired: boolean }) => TopHatDispatch(DataSlice.actions.clearLegacyDropboxLink(payload));
 
-const LINK_REFUSED =
-    "Dropbox no longer accepts the link an earlier version of TopHat made. Link the account again to keep syncing.";
 const MOVE_FAILED = "TopHat could not move the Dropbox link an earlier version made";
