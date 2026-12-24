@@ -1,3 +1,5 @@
+import "./restorePath"; // First, since the app reads its page from the path as it is imported
+
 import "@fontsource/roboto/300-italic.css";
 import "@fontsource/roboto/300.css";
 import "@fontsource/roboto/400-italic.css";

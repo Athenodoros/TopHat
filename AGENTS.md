@@ -29,6 +29,10 @@ The persistence tests (`src/state/logic/storage/`) boot the whole app against an
 
 **After moving the pinned commit, run `yarn install --check-files`.** The library's `package.json` says `"version": "0.0.0"` at every commit, so yarn keeps a cache entry for it that is not specific to a commit, and can populate `node_modules` from a copy built at a different one. A plain `yarn install` will not notice: it trusts `node_modules/.yarn-integrity`, reports "Already up-to-date" and changes nothing. What you get instead is a missing export, which is a stale `node_modules`, not a mistake in the library. `--check-files` compares what is on disk and repairs it. CI is unaffected, since a clean runner has no cache to reuse. `--check-files` only helps if the cache holds the right copy, though, and yarn has been seen filling `node_modules` from a stale cache entry with no commit in its name (`npm-personal-storage-wrapper-0.0.0`). `yarn cache clean personal-storage-wrapper` does not find it, because the tarball calls itself `personal-storage-wrapper-repo`. If the installed source still differs from the pinned commit, delete the `npm-personal-storage-wrapper-0.0.0*` directories under `yarn cache dir` other than the pinned commit's, then `node_modules/personal-storage-wrapper`, and install again. To see which copy is installed, compare `node_modules/personal-storage-wrapper/personal-storage-wrapper/src` against the pinned commit in the library's repo.
 
+### Content Security Policy
+
+`index.html` sets a Content Security Policy in a `<meta>` tag, since GitHub Pages can't send headers. Anything new the app connects to or loads from elsewhere has to be added there. Scripts have to be files: an inline one is blocked. `yarn dev` runs under the same policy, except that it allows the inline script React's fast refresh needs. The policy doesn't cover the service worker's own requests. `blob:` workers are allowed for PSW's compression fallback, which every load and save goes through in browsers with no `CompressionStream`: check any change to the policy with that API removed too.
+
 ## Architecture
 
 ### State: two Redux slices, both in `src/state/`
