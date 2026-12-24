@@ -8,7 +8,7 @@ export default defineConfig({
     plugins: [react()],
     test: {
         alias: {
-            // personal-storage-wrapper is installed from git and ships TypeScript source, so the
+            // personal-storage-wrapper is installed from GitHub and ships TypeScript source, so the
             // import is pointed at the entry inside the repo it was cloned from
             "personal-storage-wrapper": fileURLToPath(
                 new URL("./node_modules/personal-storage-wrapper/personal-storage-wrapper/src/main.ts", import.meta.url)
