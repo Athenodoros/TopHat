@@ -4,10 +4,10 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { TopHatDispatch, TopHatStore } from "..";
 import { AppSlice } from "../app";
 import { DataSlice } from "../data";
+import { CURRENT_GENERATION } from "../data/shared";
 import { StubUserID } from "../data/types";
 import { handleJSONFileUpload, importData, readDataFile } from "./import";
 import { whileLinking } from "./storage/linking";
-import { CURRENT_GENERATION } from "./storage/migrations";
 import { writeZip } from "./zip.testing";
 
 vi.mock("./currencies", () => ({ updateSyncedCurrencies: vi.fn(async () => undefined) }));

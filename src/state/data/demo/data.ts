@@ -485,7 +485,7 @@ transactions = transactions.filter(
 
 // Initialise Demo
 const DemoObjects = {
-    user: [{ ...DEFAULT_USER_VALUE, isDemo: true, generation: 4 }],
+    user: [{ ...DEFAULT_USER_VALUE, isDemo: true }],
     account: accounts,
     institution: institutions,
     category: categories,

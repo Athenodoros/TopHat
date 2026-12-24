@@ -251,7 +251,8 @@ export const DataSlice = createSlice({
         },
 
         setUserGeneration: (state, { payload: generation }: PayloadAction<number>) => {
-            rewindDisplaySpec = { message: "Updated data schema!", suppressSnack: true };
+            // Kept out of the history, where rewinding it would put the old generation back on migrated data
+            rewindDisplaySpec = { message: "Updated data schema!", suppressPatch: true, suppressSnack: true };
 
             adapters.user.updateOne(state.user, { id: StubUserID, changes: { generation } });
         },

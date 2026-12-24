@@ -29,6 +29,7 @@ import {
     subscribeToDataUpdates,
     toListDataState,
 } from "../../data";
+import { CURRENT_GENERATION } from "../../data/shared";
 import { DataKeys, StubUserID, User } from "../../data/types";
 import { describeCopy, getGeneration, holdsRealData } from "./conflicts";
 import {
@@ -38,7 +39,7 @@ import {
     recordBootAndMaybeDeleteLegacyDatabase,
     recordLegacyMigration,
 } from "./legacy";
-import { CURRENT_GENERATION, handleMigrationsAndUpdates } from "./migrations";
+import { handleMigrationsAndUpdates } from "./migrations";
 import { rescueStorageContents } from "./rescue";
 import { ExistingRemoteValue, isLocalSync, openStore, Store, StoreReadError, UnusableContents } from "./store";
 import { ConflictReason, StorageConnection, StorageCopy, StorageState } from "./types";
