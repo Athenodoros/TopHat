@@ -3703,9 +3703,9 @@ pathval@^1.1.1:
   resolved "https://registry.yarnpkg.com/pathval/-/pathval-1.1.1.tgz#8534e77a77ce7ac5a2512ea21e0fdb8fcf6c3d8d"
   integrity sha512-Dp6zGqpTdETdR63lehJYPeIOqpiNBNtc7BpWSLrOje7UaIsE5aY92r/AunQA7rsXvet3lrJ3JnZX29UPTKXyKQ==
 
-personal-storage-wrapper@Athenodoros/personal-storage-wrapper#e88951d94cb565ba8e77f23026ed751390e34127:
+"personal-storage-wrapper@https://codeload.github.com/Athenodoros/personal-storage-wrapper/tar.gz/e88951d94cb565ba8e77f23026ed751390e34127":
   version "0.0.0"
-  resolved "https://codeload.github.com/Athenodoros/personal-storage-wrapper/tar.gz/e88951d94cb565ba8e77f23026ed751390e34127"
+  resolved "https://codeload.github.com/Athenodoros/personal-storage-wrapper/tar.gz/e88951d94cb565ba8e77f23026ed751390e34127#ba6d10974fdc3c6d180454a557afd622de8d33b9"
 
 picocolors@^1.0.0:
   version "1.0.0"

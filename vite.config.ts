@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 
-// personal-storage-wrapper is installed from git and ships TypeScript source rather than a build,
+// personal-storage-wrapper is installed from GitHub and ships TypeScript source rather than a build,
 // so the import has to be pointed at the entry inside the repo it was cloned from
 const PERSONAL_STORAGE_WRAPPER_ENTRY = fileURLToPath(
     new URL("./node_modules/personal-storage-wrapper/personal-storage-wrapper/src/main.ts", import.meta.url)
