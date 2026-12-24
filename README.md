@@ -26,19 +26,6 @@ I couldn't find anything which hit all three requirements, so after many weekend
 
 Probably not! The goals of TopHat are fairly niche interests, and there may be bugs that I'm not seeing. That said, I can at least vouch for the fact that I'm using it, and that I see no reason why I would take it down in the future. It's available publicly at [https://athenodoros.github.io/TopHat](https://athenodoros.github.io/TopHat), and it can populate itself with notional data for an easy trial.
 
-### How do I know the site is running this code?
-
-The files served at [https://athenodoros.github.io/TopHat](https://athenodoros.github.io/TopHat) are the ones in this repository's [`gh-pages` branch](https://github.com/Athenodoros/TopHat/commits/gh-pages), which gets a commit for every deployment. GitHub Actions builds them from `main`, and signs a record of which commit they were built from. To check one with the [GitHub CLI](https://cli.github.com/), signed in to any account:
-
-```sh
-curl -O https://athenodoros.github.io/TopHat/index.html
-gh attestation verify index.html --repo Athenodoros/TopHat --source-ref refs/heads/main
-```
-
-The scripts that `index.html` loads can be checked in the same way. The About page in TopHat's settings shows the commit your copy was built from, and adding `--source-digest <full commit hash>` checks a file against it. A mismatch there can just mean that the site has been updated since your copy was loaded.
-
-This shows where the code came from, not that it's free of bugs!
-
 ## Potentially Asked Questions
 
 **Why have you done this in the browser? Why not a native app?**

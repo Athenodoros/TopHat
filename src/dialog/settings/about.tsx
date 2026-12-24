@@ -2,10 +2,8 @@ import { Camera } from "@mui/icons-material";
 import { Link, Typography } from "@mui/material";
 import { Box } from "@mui/system";
 import React from "react";
-import { AppColours, Greys, WHITE } from "../../styles/colours";
+import { AppColours, WHITE } from "../../styles/colours";
 import { SettingsDialogPage } from "./shared";
-
-const COMMIT = import.meta.env.VITE_COMMIT;
 
 export const DialogAboutContents: React.FC = () => {
     return (
@@ -49,18 +47,6 @@ export const DialogAboutContents: React.FC = () => {
                         </Link>
                         .
                     </Typography>
-                    {COMMIT ? (
-                        <Typography variant="caption" component="p" sx={{ marginTop: 20, color: Greys[600] }}>
-                            Built from commit{" "}
-                            <Link
-                                href={`https://github.com/Athenodoros/TopHat/commit/${COMMIT}`}
-                                underline="hover"
-                                target="_blank"
-                            >
-                                {COMMIT.slice(0, 7)}
-                            </Link>
-                        </Typography>
-                    ) : undefined}
                 </Box>
             </Box>
         </SettingsDialogPage>

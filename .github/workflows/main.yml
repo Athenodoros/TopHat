@@ -54,8 +54,6 @@ jobs:
                   yarn test --run
 
             - name: Build from source
-              env:
-                  VITE_COMMIT: ${{ github.sha }} # Shown on the About page
               run: |
                   yarn build
 
@@ -86,7 +84,8 @@ jobs:
                   name: dist
                   path: dist
 
-            # Lets anyone check that a file the site serves came from this workflow and commit: see README.md
+            # Lets anyone check that a file the site serves came from this workflow and commit, with
+            # `gh attestation verify <file> --repo Athenodoros/TopHat`
             - name: Attest the build
               uses: actions/attest@v4
               with:
