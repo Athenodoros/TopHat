@@ -2,6 +2,26 @@
 <html lang="en">
     <head>
         <meta charset="utf-8" />
+        <!--
+            What TopHat may load and connect to, which the browser enforces. GitHub Pages can't send this as a header,
+            so it has to come before anything it should apply to. Workers from blobs are for browsers with no
+            CompressionStream, where saved data is compressed in one: they run under this policy too.
+        -->
+        <meta
+            http-equiv="Content-Security-Policy"
+            content="
+                default-src 'none';
+                script-src 'self';
+                style-src 'self' 'unsafe-inline';
+                font-src 'self' data:;
+                img-src 'self' data:;
+                connect-src 'self' https://api.dropboxapi.com https://content.dropboxapi.com https://www.alphavantage.co;
+                manifest-src 'self';
+                worker-src 'self' blob:;
+                base-uri 'none';
+                form-action 'none';
+            "
+        />
         <link rel="icon" href="/TopHat/favicon.png" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <meta name="theme-color" content="#000000" />
@@ -9,23 +29,7 @@
         <link rel="apple-touch-icon" href="/TopHat/logo_144x144.png" />
         <link rel="manifest" href="/TopHat/manifest.json" />
         <title>TopHat Finance</title>
-
-        <!-- c/o https://github.com/rafgraph/spa-github-pages -->
-        <script type="text/javascript">
-            (function (l) {
-                if (l.search[1] === "/") {
-                    var decoded = l.search
-                        .slice(1)
-                        .split("&")
-                        .map(function (s) {
-                            return s.replace(/~and~/g, "&");
-                        })
-                        .join("?");
-                    window.history.replaceState(null, null, l.pathname.slice(0, -1) + decoded + l.hash);
-                }
-            })(window.location);
-        </script>
-      <script type="module" crossorigin src="/TopHat/assets/index-e03b9a74.js"></script>
+      <script type="module" crossorigin src="/TopHat/assets/index-de436aaf.js"></script>
       <link rel="stylesheet" href="/TopHat/assets/index-803602b7.css">
     <link rel="manifest" href="/TopHat/manifest.webmanifest"></head>
     <body>
