@@ -36,8 +36,8 @@ export const DialogAboutContents: React.FC = () => {
                     </Typography>
                     <Typography variant="body2">
                         It lets you track balances and expenses across multiple currencies, while preserving your
-                        privacy: your data is stored on your computer, and you manage any external connections. TopHat
-                        only connects to Dropbox, if you link it, and to AlphaVantage for exchange rates. Learn more{" "}
+                        privacy: your data is stored on your computer, and you manage any external connections. Learn
+                        more{" "}
                         <Link
                             href="https://github.com/Athenodoros/TopHat/blob/main/README.md"
                             underline="hover"

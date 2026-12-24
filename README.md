@@ -10,10 +10,6 @@ It's a web app served by GitHub Pages, with no backend service.
 
 The frontend is a Single Page App built with Vite and Typescript/React/Redux and some other common libraries (primarily [Victory Charts](https://formidable.com/open-source/victory/) and [Material-UI](https://mui.com/)). It uses a Service Worker for offline behaviour, and stores data in IndexedDB, optionally synced to the user's Dropbox, through [personal-storage-wrapper](https://github.com/Athenodoros/personal-storage-wrapper).
 
-### What does it connect to?
-
-Only its own files, Dropbox (if you link an account) and [AlphaVantage](https://www.alphavantage.co/) (for exchange rates). This is set by the Content Security Policy at the top of [index.html](index.html), which your browser enforces: a request from the page to anywhere else is blocked. It isn't a complete guarantee: a policy can't stop a page from opening a link, and it doesn't cover the service worker which keeps TopHat working offline.
-
 ### Why have you done this?
 
 I know, another personal finance app.

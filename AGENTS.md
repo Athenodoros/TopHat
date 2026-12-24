@@ -31,7 +31,7 @@ The persistence tests (`src/state/logic/storage/`) boot the whole app against an
 
 ### Content Security Policy
 
-`index.html` sets a Content Security Policy in a `<meta>` tag, since GitHub Pages can't send headers. Anything new the app connects to or loads from elsewhere has to be added there, and to the README's list of what TopHat connects to. Scripts have to be files: an inline one is blocked. `yarn dev` runs under the same policy, except that it allows the inline script React's fast refresh needs. The policy doesn't cover the service worker's own requests. `blob:` workers are allowed for PSW's compression fallback, which every load and save goes through in browsers with no `CompressionStream`: check any change to the policy with that API removed too.
+`index.html` sets a Content Security Policy in a `<meta>` tag, since GitHub Pages can't send headers. Anything new the app connects to or loads from elsewhere has to be added there. Scripts have to be files: an inline one is blocked. `yarn dev` runs under the same policy, except that it allows the inline script React's fast refresh needs. The policy doesn't cover the service worker's own requests. `blob:` workers are allowed for PSW's compression fallback, which every load and save goes through in browsers with no `CompressionStream`: check any change to the policy with that API removed too.
 
 ## Architecture
 
