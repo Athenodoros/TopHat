@@ -13,9 +13,13 @@ on:
     # Allows you to run this workflow manually from the Actions tab
     workflow_dispatch:
 
-# A workflow run is made up of one or more jobs that can run sequentially or in parallel
+permissions:
+    contents: read
+
+# One run at a time for each branch, so that an older commit can't finish last and be deployed over a newer one
+concurrency: ${{ github.ref }}
+
 jobs:
-    # This workflow contains a single job called "build"
     build:
         # The type of runner that the job will run on
         runs-on: ubuntu-latest
@@ -50,17 +54,58 @@ jobs:
                   yarn test --run
 
             - name: Build from source
+              env:
+                  VITE_COMMIT: ${{ github.sha }} # Shown on the About page
               run: |
                   yarn build
 
             # Pull requests are checked but never deployed: only main, pushed or run by hand, goes live
-            - name: Deploy to gh-pages branch
+            - name: Keep the build for deployment
               if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+              uses: actions/upload-artifact@v7
+              with:
+                  name: dist
+                  path: dist
+                  if-no-files-found: error
+
+    # Kept apart from the build, so that nothing installed from npm runs with permission to deploy or to sign
+    deploy:
+        needs: build
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        runs-on: ubuntu-latest
+
+        permissions:
+            contents: write # To push to gh-pages
+            id-token: write # To sign the attestation
+            attestations: write # To publish it
+
+        steps:
+            - name: Get the build
+              uses: actions/download-artifact@v8
+              with:
+                  name: dist
+                  path: dist
+
+            # Lets anyone check that a file the site serves came from this workflow and commit: see README.md
+            - name: Attest the build
+              uses: actions/attest@v4
+              with:
+                  subject-path: dist/**
+
+            # Each deployment is a commit on top of the last, so that the branch is a record of what was served
+            - name: Deploy to gh-pages branch
+              env:
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
               run: |
                   cd dist
-                  git init -b main
+                  git init -b gh-pages
+                  git remote add origin "https://x-access-token:$GITHUB_TOKEN@github.com/$GITHUB_REPOSITORY"
+                  if git ls-remote --exit-code origin refs/heads/gh-pages; then
+                      git fetch --depth=1 origin gh-pages
+                      git reset --soft FETCH_HEAD
+                  fi
                   git add -A
                   git config user.name 'GH Action'
                   git config user.email 'Athenodoros@noreply.github.com'
-                  git commit -m "Package resources for gh-pages"
-                  git push -f https://Athenodoros:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }} main:gh-pages
+                  git commit --quiet --allow-empty -m "Deploy $GITHUB_SHA"
+                  git push origin gh-pages
