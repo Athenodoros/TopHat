@@ -22,10 +22,13 @@ export const DEFAULT_CURRENCY: Currency = {
     ticker: "AUD",
 };
 
+// The generation data is left at by handleMigrationsAndUpdates: data from a later generation was saved by a newer TopHat
+export const CURRENT_GENERATION = 5;
+
 export const DEMO_ALPHAVANTAGE_TOKEN = "demo";
 export const DEFAULT_USER_VALUE: User = {
     id: StubUserID,
-    generation: 3,
+    generation: CURRENT_GENERATION,
 
     currency: 1,
     isDemo: false,

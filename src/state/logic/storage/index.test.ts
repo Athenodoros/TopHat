@@ -11,9 +11,11 @@
 // The in-memory implementation has to be installed before anything opens a database
 import "fake-indexeddb/auto";
 
-import { omit, sum } from "lodash-es";
+import { last, omit, sum } from "lodash-es";
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { getInitialTutorialLists, toListDataState, type DataState, type ListDataState } from "../../data";
+import { DemoData } from "../../data/demo/data";
+import { CURRENT_GENERATION } from "../../data/shared";
 import { getCurrentMonth, getCurrentMonthString, parseDate, SDate, TransactionHistory } from "../../shared/values";
 import {
     bootTopHat,
@@ -69,7 +71,6 @@ import {
     sortLists,
     writeToLegacyDatabase,
 } from "./legacy/fixtures.testing";
-import { CURRENT_GENERATION } from "./migrations";
 import type { StorageState } from "./types";
 
 // A boot also syncs currencies and moves over an earlier version's Dropbox link, neither of which is part
@@ -242,7 +243,7 @@ describe("Loading and saving", () => {
         const { data } = await bootTopHat();
 
         expect(data().user.entities[0]!.generation).toBe(5);
-        expect(data().patches.ids.length).toBeGreaterThan(0);
+        expect(data().patches.ids).toEqual([]);
 
         // The summary caches were rebuilt from the transactions, rather than the empty ones loaded
         expect(data().account.entities[1]!.transactions.count).toBe(1);
@@ -255,6 +256,30 @@ describe("Loading and saving", () => {
         // What the notifications work out on boot isn't saved by itself: see `applyUpkeep`
         const user = [expect.objectContaining({ ...data().user.entities[0], debt: expect.any(Number) })];
         await vi.waitFor(async () => expect(await readSortedFromStore()).toEqual({ ...asLists(data()), user }));
+    });
+
+    test.each(["wiping the data", "starting the demo"])("keeps the history of changes made since %s", async (start) => {
+        const first = await bootTopHat();
+        first.dispatch(start === "wiping the data" ? first.actions.reset() : first.actions.setUpDemo(DemoData));
+        first.dispatch(first.actions.updateUserPartial({ alphavantage: "changed" }));
+
+        const history = first.data().patches.ids;
+        expect(history).not.toEqual([]);
+        await vi.waitFor(async () => expect((await readFromStore())!.patches.map(({ id }) => id)).toEqual(history));
+
+        const second = await bootTopHat();
+        expect(second.data().patches.ids).toEqual(expect.arrayContaining(history));
+    });
+
+    test("keeps migrated data at the current generation when its whole history is rewound", async () => {
+        await writeToStore(getSavedData({ generation: 3 }));
+        const { data, dispatch, actions } = await bootTopHat();
+        dispatch(actions.updateUserPartial({ alphavantage: "changed" }));
+
+        dispatch(actions.rewindToPatch(last(data().patches.ids) as string));
+
+        expect(data().user.entities[0]!.alphavantage).not.toBe("changed");
+        expect(data().user.entities[0]!.generation).toBe(CURRENT_GENERATION);
     });
 
     test("warns that nothing can be saved as soon as it boots, when IndexedDB can't be used", async () => {
@@ -693,7 +718,7 @@ describe("Copying the database the Dexie version of the app saved into", () => {
 
         const saved = (await readFromStore())!;
         expect(saved.user[0].generation).toBe(5);
-        expect(saved.patches.length).toBeGreaterThan(0);
+        expect(saved.patches).toEqual([]);
     });
 
     test("doesn't read it while another tab holds on to it", async () => {

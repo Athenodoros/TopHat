@@ -4,9 +4,10 @@ import { TopHatDispatch, TopHatStore } from "../../state";
 import { AppSlice, JSONImportStatus } from "../../state/app";
 import { DataSlice, DataState } from "../../state/data";
 import { updateSyncedCurrencies } from "../../state/logic/currencies";
+import { CURRENT_GENERATION } from "../data/shared";
 import { DataKeys, StubUserID } from "../data/types";
 import { isLinkingDropbox } from "./storage/linking";
-import { CURRENT_GENERATION, handleMigrationsAndUpdates } from "./storage/migrations";
+import { handleMigrationsAndUpdates } from "./storage/migrations";
 
 export const importData = (data: DataState) =>
     batch(() => {
